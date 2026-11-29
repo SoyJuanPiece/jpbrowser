@@ -281,9 +281,17 @@ void paint_document(Canvas& c, LayoutResult& lr, const PaintOptions& opts){
   ctx.c = &c;
   ctx.opts = &opts;
   c.reset_clip();
-  // fondo blanco por defecto si el body no pinta nada
+  // fondo del viewport: propagación del root (como Chrome) — si html/body
+  // tiene background, cubre TODO el frame; si no, blanco por defecto
+  Color viewport_bg{255,255,255,255};
+  const Style* bgst = nullptr;
+  if(lr.root->style && lr.root->style->background_color.a > 0) bgst = lr.root->style;
+  else if(!lr.root->children.empty() && lr.root->children[0]->style &&
+          lr.root->children[0]->style->background_color.a > 0)
+    bgst = lr.root->children[0]->style;
+  if(bgst) viewport_bg = bgst->background_color;
   c.fill_rect((int)opts.clip_x, (int)opts.clip_y, (int)opts.viewport_w, (int)opts.viewport_h,
-              Color{255,255,255,255});
+              viewport_bg);
   ctx.paint_box(lr.root.get());
 }
 

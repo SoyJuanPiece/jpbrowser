@@ -54,15 +54,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           function Step($m){ Write-Host "::notice::smoke: $m" }
           try {
-            Step "abriendo jpbrowser.exe (probe)"
-            $env:JPB_PROBE = '1'
+            Step "abriendo jpbrowser.exe"
             $p = Start-Process .\jpbrowser.exe -PassThru
-            Remove-Item Env:JPB_PROBE -ErrorAction SilentlyContinue
-            $np = Start-Process notepad.exe -PassThru
-            Start-Sleep -Seconds 2
-            $np.Refresh()
-            Step "control notepad titulo='$($np.MainWindowTitle)'"
-            Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
             for ($i = 0; $i -lt 30 -and $p.MainWindowHandle -eq 0; $i++) {
               Start-Sleep -Milliseconds 500; $p.Refresh()
             }
@@ -72,6 +65,24 @@ jobs:
             Add-Type -AssemblyName System.Drawing
             Add-Type -Path (Join-Path $env:GITHUB_WORKSPACE 'installer/win_smoke_helpers.cs')
             Step "helpers cargados"
+            # la página de inicio debe ser oscura (fondo del viewport)
+            try {
+              $rc0 = New-Object JpW+R
+              [JpW]::GetClientRect($p.MainWindowHandle, [ref]$rc0) | Out-Null
+              $pt0 = New-Object JpW+P; $pt0.X = 640; $pt0.Y = 400
+              [JpW]::ClientToScreen($p.MainWindowHandle, [ref]$pt0) | Out-Null
+              $bmp0 = New-Object System.Drawing.Bitmap 1,1
+              $g0 = [System.Drawing.Graphics]::FromImage($bmp0)
+              $g0.CopyFromScreen($pt0.X, $pt0.Y, 0, 0, (New-Object System.Drawing.Size(1,1)))
+              $c0 = $bmp0.GetPixel(0,0)
+              $g0.Dispose(); $bmp0.Dispose()
+              $lum0 = 0.299*$c0.R + 0.587*$c0.G + 0.114*$c0.B
+              Step "pixel inicio rgb($($c0.R),$($c0.G),$($c0.B)) lum=$([math]::Round($lum0,1))"
+              if ($lum0 -gt 90) { throw "pagina de inicio NO oscura: rgb($($c0.R),$($c0.G),$($c0.B))" }
+            } catch {
+              if ($_.Exception.Message -like "*NO oscura*") { throw }
+              Write-Host "::notice::no se pudo medir pixel de inicio: $($_.Exception.Message)"
+            }
             Add-Type 'using System;using System.Runtime.InteropServices; public class JpF { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); }'
             [JpF]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
             Start-Sleep -Milliseconds 300
@@ -88,9 +99,12 @@ jobs:
             $allw = [JpW]::Dump($p.Id)
             Step "ventanas: $allw"
             $vt = [JpW]::TitleByClass($p.Id, 'JPBrowserWindow')
-            Step "titulo de la ventana JPBrowserWindow: '$vt'"
-            if ($vt -notlike "*JPBrowser*" -and $vt -notlike "probe*") {
+            Step "titulo tras Enter: '$vt'"
+            if ($vt -notlike "*JPBrowser*") {
               throw "titulo de ventana invalido: '$vt'"
+            }
+            if ($vt -notlike "*Example*") {
+              throw "Enter no navego (titulo: '$vt')"
             }
             try {
               $rc = New-Object JpW+R

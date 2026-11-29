@@ -77,34 +77,32 @@ static const char* START_PAGE = R"HTML(<!DOCTYPE html>
 * { box-sizing: border-box; }
 body {
   margin: 0; padding: 0;
-  background: linear-gradient(160deg, #1a1d24 0%, #22262e 60%, #1c2028 100%);
-  color: #e8eaed;
+  background-color: #14161b;
+  color: #e6e9ef;
   font-family: "DejaVu Sans", Arial, sans-serif;
-  min-height: 100vh;
 }
-.hero { text-align: center; padding-top: 72px; padding-bottom: 28px; }
-.logo { font-size: 54px; font-weight: bold; letter-spacing: 1px; }
+.hero { text-align: center; padding-top: 76px; padding-bottom: 10px; }
+.logo { font-size: 52px; font-weight: bold; letter-spacing: 1px; color: #e6e9ef; }
 .logo .b { color: #8ab4f8; }
-.tag { color: #9aa0a6; font-size: 16px; margin-top: 8px; }
-.search {
-  max-width: 560px; margin: 26px auto 0; padding: 40px 24px 0;
-}
+.tag { color: #9aa0a6; font-size: 15px; margin-top: 10px; }
+.search { max-width: 560px; margin: 30px auto 0; padding: 0 24px; }
 .search-box {
-  background: #2f333b; border: 1px solid #3c4043; border-radius: 24px;
-  padding: 13px 22px; color: #e8eaed; font-size: 15px;
+  background-color: #1c2028; border: 1px solid #2c333f; border-radius: 10px;
+  padding: 14px 20px; color: #9aa0a6; font-size: 15px; text-align: center;
 }
-.cards {
-  max-width: 760px; margin: 34px auto 60px; padding: 0 24px;
-  display: flex; flex-wrap: wrap; gap: 14px; justify-content: center;
-}
+.sect { max-width: 780px; margin: 34px auto 0; padding: 0 24px; font-size: 14px; color: #9aa0a6; font-weight: normal; }
+.cards { max-width: 780px; margin: 14px auto 46px; padding: 0 24px; display: flex; flex-wrap: wrap; gap: 14px; }
 .card {
-  background: #2a2e36; border: 1px solid #3c4043; border-radius: 12px;
-  padding: 16px 22px; width: 168px; text-align: center;
+  background-color: #1c2028; border: 1px solid #2c333f; border-radius: 10px;
+  padding: 16px 10px 14px; width: 116px; text-align: center;
 }
-.card a { color: #8ab4f8; text-decoration: none; font-size: 14px; }
-.card .ico { font-size: 26px; margin-bottom: 6px; }
-.note { text-align:center; color:#767c85; font-size:12px; padding-bottom: 40px; }
-h2.sect { max-width: 760px; margin: 10px auto 0; padding: 0 24px; font-size: 15px; color:#9aa0a6; font-weight: normal; }
+.ico {
+  width: 36px; height: 36px; line-height: 36px; border-radius: 50%;
+  background-color: #2b3546; color: #8ab4f8; font-weight: bold; font-size: 15px;
+  margin: 0 auto 8px;
+}
+.card a { color: #8ab4f8; text-decoration: none; font-size: 13px; }
+.note { text-align: center; color: #767c85; font-size: 12px; padding-bottom: 40px; }
 </style>
 </head>
 <body>
@@ -115,14 +113,14 @@ h2.sect { max-width: 760px; margin: 10px auto 0; padding: 0 24px; font-size: 15p
 <div class="search"><div class="search-box">Escribe una dirección o búsqueda en la barra superior…</div></div>
 <h2 class="sect">Sitios de prueba</h2>
 <div class="cards">
-  <div class="card"><div class="ico">🐙</div><a href="https://github.com">GitHub</a></div>
-  <div class="card"><div class="ico">🌐</div><a href="https://example.com">Example.com</a></div>
-  <div class="card"><div class="ico">📰</div><a href="https://news.ycombinator.com">Hacker News</a></div>
-  <div class="card"><div class="ico">📄</div><a href="https://developer.mozilla.org">MDN</a></div>
-  <div class="card"><div class="ico">🧪</div><a href="about:test">Página de prueba</a></div>
-  <div class="card"><div class="ico">💾</div><a href="about:blank">about:blank</a></div>
+  <div class="card"><div class="ico">G</div><a href="https://github.com">GitHub</a></div>
+  <div class="card"><div class="ico">E</div><a href="https://example.com">Example</a></div>
+  <div class="card"><div class="ico">H</div><a href="https://news.ycombinator.com">Hacker</a></div>
+  <div class="card"><div class="ico">M</div><a href="https://developer.mozilla.org">MDN</a></div>
+  <div class="card"><div class="ico">P</div><a href="about:test">Prueba</a></div>
+  <div class="card"><div class="ico">B</div><a href="about:blank">Blanco</a></div>
 </div>
-<div class="note">motor propio: HTML·CSS·layout·fuentes·imágenes·red — todo desde cero</div>
+<div class="note">motor propio: HTML · CSS · layout · fuentes · imágenes · red — todo desde cero</div>
 </body>
 </html>)HTML";
 
@@ -984,7 +982,9 @@ void BrowserEngine::apply_input(const InputEvent& ev){
               (v.find('.')!=std::string::npos || starts_with(v,"http") || v=="localhost" ||
                starts_with(v,"about:") || starts_with(v,"file:"));
             if(looks_url) load(v);
-            else load("https://duckduckgo.com/html/?q=" + v); // búsqueda por defecto
+            else if(v.find(' ') == std::string::npos && !v.empty())
+              load("https://" + v + ".com");  // "youtube" → youtube.com
+            else load("https://duckduckgo.com/html/?q=" + v); // frase → búsqueda
           }
           dirty = true;
           return;
