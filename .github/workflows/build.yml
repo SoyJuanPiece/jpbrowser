@@ -48,6 +48,18 @@ jobs:
           ./jpbrowser.exe --dump smoke-win.png about:test
           test -s smoke-win.png
 
+      - name: Smoke test (ventana nativa Win32)
+        shell: pwsh
+        run: |
+          $p = Start-Process .\jpbrowser.exe -PassThru
+          Start-Sleep -Seconds 6
+          if ($p.HasExited) {
+            Write-Host "::error::la ventana terminó con exit code $($p.ExitCode)"
+            exit 1
+          }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "ventana nativa OK (proceso vivo 6s, sin navegador externo)"
+
       - name: Empaquetar portátil (zip)
         shell: pwsh
         run: |

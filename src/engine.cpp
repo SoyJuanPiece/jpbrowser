@@ -1022,12 +1022,8 @@ void BrowserEngine::apply_input(const InputEvent& ev){
         if(k=="Home"){ caret_pos=0; dirty=true; return; }
         if(k=="End"){ caret_pos=omnibox_text.size(); dirty=true; return; }
         if(ev.ctrl && (k=="a"||k=="A")){ caret_pos=0; dirty=true; return; }
-        if(k.size()==1 && !ev.ctrl && !ev.meta){
-          omnibox_text.insert(caret_pos, k);
-          caret_pos += 1;
-          dirty = true;
-          return;
-        }
+        // los caracteres imprimibles llegan como evento Text (contrato del shell);
+        // insertarlos también aquí duplicaba cada tecla ("hola" → "hhoollaa")
       } else {
         // scroll con teclado
         Tab* t = tab();
@@ -1057,6 +1053,14 @@ void BrowserEngine::apply_input(const InputEvent& ev){
 void BrowserEngine::handle(const InputEvent& ev){
   std::lock_guard lk(mu);
   apply_input(ev);
+}
+
+bool BrowserEngine::copy_frame(std::vector<uint8_t>& out, int& w, int& h){
+  std::lock_guard lk(mu);
+  if(frame.px.empty()) return false;
+  out = frame.px;
+  w = frame.w; h = frame.h;
+  return true;
 }
 
 // ======================== API para servidor ========================

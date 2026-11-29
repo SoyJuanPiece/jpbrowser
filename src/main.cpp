@@ -6,6 +6,7 @@
 #include "engine.hpp"
 #include "server.hpp"
 #include "util.hpp"
+#include "window.hpp"
 
 using namespace jp;
 
@@ -14,6 +15,7 @@ static void usage(){
     "JPBrowser — navegador escrito desde cero (sin Chromium)\n"
     "\n"
     "Uso:\n"
+    "  jpbrowser [URL]                     (Windows) abre ventana nativa\n"
     "  jpbrowser [--puerto N] [URL]        arranca el navegador con servidor web\n"
     "  jpbrowser --dump archivo.png URL    renderiza una página a PNG (sin servidor)\n"
     "  jpbrowser --salud                   comprueba que el motor arranca\n"
@@ -26,6 +28,7 @@ static void usage(){
 
 int main(int argc, char** argv){
   int port = 8080;
+  bool port_given = false;
   std::string dump_path;
   std::string url;
   bool health = false;
@@ -35,6 +38,7 @@ int main(int argc, char** argv){
     if(a=="--help"||a=="-h"){ usage(); return 0; }
     if(a=="--puerto"||a=="--port"){
       if(i+1<argc) port = atoi(argv[++i]);
+      port_given = true;
     } else if(a=="--dump"){
       if(i+1<argc) dump_path = argv[++i];
     } else if(a=="--salud"||a=="--health"){
@@ -70,6 +74,13 @@ int main(int argc, char** argv){
            engine.debug_info().c_str());
     return 0;
   }
+
+#ifdef _WIN32
+  // Windows sin --puerto: ventana nativa (no depende de ningún navegador)
+  if(!port_given){
+    return run_window(engine, url);
+  }
+#endif
 
   if(!url.empty()){
     // cargar antes de servir para que el primer frame ya tenga contenido
