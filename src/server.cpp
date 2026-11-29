@@ -2,6 +2,7 @@
 #include "server.hpp"
 #include "util.hpp"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include <string>
@@ -341,8 +342,21 @@ void run_server(BrowserEngine& engine, int port){
   addr.sin_port = htons((uint16_t)port);
   if(bind(srv, (sockaddr*)&addr, sizeof addr) < 0){ perror("bind"); jpnet::closesock(srv); return; }
   if(listen(srv, 64) < 0){ perror("listen"); jpnet::closesock(srv); return; }
-  printf("JPBrowser sirviendo en http://0.0.0.0:%d\n", port);
+  printf("JPBrowser — interfaz en http://localhost:%d\n", port);
+  printf("Abriendo la interfaz en tu navegador…\n");
+  printf("(Si no se abre, visita esa URL a mano. Cierra esta ventana para detener.)\n");
   fflush(stdout);
+
+  // abrir el navegador del sistema con la interfaz (shell web)
+  {
+    std::string url = "http://localhost:" + to_str((long)port);
+#ifdef _WIN32
+    std::string cmd = "cmd /c start \"\" \"" + url + "\"";
+#else
+    std::string cmd = "xdg-open \"" + url + "\" >/dev/null 2>&1 &";
+#endif
+    (void)std::system(cmd.c_str());  // si falla, el mensaje de arriba basta
+  }
 
   // render loop en background: mantiene el frame al día
   std::thread([&engine]{
