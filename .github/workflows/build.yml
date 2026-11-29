@@ -83,13 +83,16 @@ jobs:
               if ($_.Exception.Message -like "*NO oscura*") { throw }
               Write-Host "::notice::no se pudo medir pixel de inicio: $($_.Exception.Message)"
             }
-            Add-Type 'using System;using System.Runtime.InteropServices; public class JpF { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); }'
-            [JpF]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+            # click en el omnibox + texto + Enter vía PostMessage (sin foco)
+            $h = $p.MainWindowHandle
+            [JpW]::PostClick($h, 400, 55)
             Start-Sleep -Milliseconds 300
-            Add-Type -AssemblyName System.Windows.Forms
-            [System.Windows.Forms.SendKeys]::SendWait("^l")
-            Start-Sleep -Milliseconds 200
-            [System.Windows.Forms.SendKeys]::SendWait("https://example.com{ENTER}")
+            foreach ($ch in "https://example.com".ToCharArray()) {
+              [JpW]::PostChar($h, [int]$ch)
+              Start-Sleep -Milliseconds 15
+            }
+            Start-Sleep -Milliseconds 300
+            [JpW]::PostKey($h, 0x0D)   # Enter
             Step "enter enviado; esperando fetch 8s"
             Start-Sleep -Seconds 8
             $p.Refresh()

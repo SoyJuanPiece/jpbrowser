@@ -6,7 +6,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
-public class JpW {
+public partial class JpW {
   [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rr, B; }
   [StructLayout(LayoutKind.Sequential)] public struct P { public int X, Y; }
 
