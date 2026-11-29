@@ -19,17 +19,26 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: make
           pacboy: toolchain:p openssl:p
+          suppress-deprecation-warnings: msystem-mingw64
 
       - name: Compilar (MinGW-w64, linkage estático)
-        run: make -j2
+        run: |
+          set -o pipefail
+          make -j2 2>&1 | tee build.log || {
+            echo "--- últimos 60 líneas ---"
+            tail -60 build.log
+            echo "--- errores ---"
+            grep -E "error:|cannot find|undefined reference|No rule" build.log | head -40 | sed 's/^/::error /'
+            exit 2
+          }
 
       - name: Smoke test
         run: |
@@ -61,7 +70,7 @@ jobs:
     name: Linux (binario)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Compilar
         run: make -j2
