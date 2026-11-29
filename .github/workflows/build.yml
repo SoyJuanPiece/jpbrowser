@@ -107,6 +107,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" assets/* \
-            --title "JPBrowser $GITHUB_REF_NAME" \
-            --generate-notes
+          # aplanar: el instalador viene como dist/JPBrowser-Setup-*.exe
+          files=$(find assets -type f)
+          echo "Archivos a publicar:"
+          echo "$files"
+          if ! out=$(gh release create "$GITHUB_REF_NAME" $files \
+              --title "JPBrowser $GITHUB_REF_NAME" \
+              --generate-notes 2>&1); then
+            echo "$out"
+            echo "::error::$out"
+            exit 1
+          fi
