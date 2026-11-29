@@ -589,20 +589,22 @@ struct JpegDec {
 
 // IDCT separable rápido (AAN simplificado → usamos IDCT directo con precomputed)
 void idct8(const float in[64], float out[64]){
-  // IDCT 2D directo con cosenos precalculados (suficiente para UI/web)
-  static float C[8][8];
-  static bool init=false;
-  if(!init){
+  // IDCT 2D directo con cosenos precalculados (suficiente para UI/web).
+  // static local inicializado con lambda: seguro entre hilos (decodificamos
+  // imágenes en paralelo).
+  struct CosMat { float m[8][8]; };
+  static const CosMat Cm = []{
+    CosMat c{};
     for(int u=0;u<8;u++) for(int x=0;x<8;x++)
-      C[u][x] = ((u==0)?std::sqrt(1.f/8.f):0.5f)*std::cos((2*x+1)*u*3.14159265f/16.f);
-    init=true;
-  }
+      c.m[u][x] = ((u==0)?std::sqrt(1.f/8.f):0.5f)*std::cos((2*x+1)*u*3.14159265f/16.f);
+    return c;
+  }();
   float tmp[64];
   // filas
   for(int y=0;y<8;y++){
     for(int x=0;x<8;x++){
       float s=0;
-      for(int u=0;u<8;u++) s += C[u][x]*in[y*8+u];
+      for(int u=0;u<8;u++) s += Cm.m[u][x]*in[y*8+u];
       tmp[y*8+x]=s;
     }
   }
@@ -610,7 +612,7 @@ void idct8(const float in[64], float out[64]){
   for(int x=0;x<8;x++){
     for(int y=0;y<8;y++){
       float s=0;
-      for(int v=0;v<8;v++) s += C[v][y]*tmp[v*8+x];
+      for(int v=0;v<8;v++) s += Cm.m[v][y]*tmp[v*8+x];
       out[y*8+x]=s;
     }
   }

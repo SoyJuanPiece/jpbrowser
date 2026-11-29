@@ -23,14 +23,15 @@
 
 namespace jpnet {
 
-// inicialización lazy de Winsock (una sola vez)
+// inicialización lazy de Winsock (una sola vez, segura entre hilos:
+// la inicialización de un static local lo es desde C++11)
 inline void init(){
-  static bool done = false;
-  if(!done){
+  static const bool done = []{
     WSADATA w;
     WSAStartup(MAKEWORD(2, 2), &w);
-    done = true;
-  }
+    return true;
+  }();
+  (void)done;
 }
 
 inline void closesock(int fd){ closesocket((SOCKET)fd); }

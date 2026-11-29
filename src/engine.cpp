@@ -12,10 +12,19 @@
 #include <filesystem>
 #include <fstream>
 #include <condition_variable>
+#include <chrono>
+#include <atomic>
+#include <thread>
 #include <unordered_map>
 #include <functional>
 
 namespace jp {
+
+// JPB_TIMING=1 → tiempos por fase de carga en stderr (diagnóstico de lentitud)
+static bool timing_on(){ static const bool on = getenv("JPB_TIMING") != nullptr; return on; }
+static double ms_since(std::chrono::steady_clock::time_point t){
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
 
 // ======================== charset ========================
 std::string to_utf8(const std::string& data, const std::string& charset){
@@ -280,10 +289,13 @@ void BrowserEngine::navigate(Tab& t, const std::string& raw_url, bool push_histo
   notify_frame();
 
   try {
+    const bool timing = timing_on();
+    auto t_fetch0 = std::chrono::steady_clock::now();
     HttpRequestOptions opts;
     opts.timeout_ms = 15000;
     opts.referer = t.url;
     HttpResponse resp = http_fetch(url, opts);
+    double ms_fetch = timing ? ms_since(t_fetch0) : 0;
     std::string final_url = resp.final_url.empty() ? url : resp.final_url;
     t.url = final_url;
 
@@ -313,12 +325,22 @@ void BrowserEngine::navigate(Tab& t, const std::string& raw_url, bool push_histo
 
     std::string body(resp.body.begin(), resp.body.end());
     body = to_utf8(body, resp.charset);
+    auto t_parse0 = std::chrono::steady_clock::now();
     t.doc = parse_html(body, final_url);
+    double ms_parse = timing ? ms_since(t_parse0) : 0;
     t.title = t.doc->title;
     t.sheet = Stylesheet{};
+    auto t_css0 = std::chrono::steady_clock::now();
     fetch_stylesheets(t);
+    double ms_css = timing ? ms_since(t_css0) : 0;
+    auto t_img0 = std::chrono::steady_clock::now();
     fetch_images(t);
+    double ms_img = timing ? ms_since(t_img0) : 0;
+    auto t_lay0 = std::chrono::steady_clock::now();
     layout_tab(t);
+    if(timing)
+      fprintf(stderr, "[timing] fetch=%.0f parse=%.0f css=%.0f img=%.0f layout=%.0f ms (%zu bytes)\n",
+              ms_fetch, ms_parse, ms_css, ms_img, ms_since(t_lay0), body.size());
     t.loading = false;
     if(push_history){
       t.history.push_back(t.url);
@@ -463,24 +485,41 @@ void BrowserEngine::fetch_images(Tab& t){
     jobs.push_back({abs});
   });
 
-  int fetched = 0;
-  for(auto& job : jobs){
-    if(fetched > 40) break;
-    try {
-      HttpRequestOptions opts;
-      opts.timeout_ms = 8000;
-      opts.referer = t.url;
-      HttpResponse resp = http_fetch(job.abs, opts);
-      if(resp.ok()){
-        auto img = decode_image(resp.body);
-        if(img){
-          std::lock_guard lk(g_img_cache_mu);
-          g_img_cache[job.abs] = img;
-          fetched++;
+  // Cada imagen abre su propia conexión (DNS+TCP+TLS ≈ 150-200 ms), así que
+  // en serie un sitio con 15 imágenes tardaba segundos. Se bajan en paralelo.
+  if(jobs.size() > 40) jobs.resize(40);
+  const size_t kParallel = 6;
+  std::atomic<size_t> next{0};
+  std::mutex got_mu;
+  std::vector<std::pair<std::string, std::shared_ptr<Image>>> got;
+  auto worker = [&]{
+    for(;;){
+      size_t i = next.fetch_add(1);
+      if(i >= jobs.size()) return;
+      try {
+        HttpRequestOptions opts;
+        opts.timeout_ms = 8000;
+        opts.referer = t.url;
+        HttpResponse resp = http_fetch(jobs[i].abs, opts);
+        if(resp.ok()){
+          auto img = decode_image(resp.body);
+          if(img){
+            std::lock_guard lk(got_mu);
+            got.emplace_back(jobs[i].abs, std::move(img));
+          }
         }
-      }
-    } catch(...) {}
+      } catch(...) {}
+    }
+  };
+  std::vector<std::thread> pool;
+  for(size_t k=0; k<kParallel && k<jobs.size(); k++) pool.emplace_back(worker);
+  for(auto& th : pool) th.join();
+  {
+    std::lock_guard lk(g_img_cache_mu);
+    for(auto& kv : got) g_img_cache[kv.first] = kv.second;
   }
+  if(timing_on())
+    fprintf(stderr, "[timing] imgs=%zu decodificadas=%zu\n", jobs.size(), got.size());
 
   // marcar tamaños intrínsecos
   t.doc->for_each([&](Element* e){
