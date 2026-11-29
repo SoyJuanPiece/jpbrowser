@@ -178,7 +178,7 @@ struct Style {
 // Adaptador DOM↔CSS: los selectores combinados (descendiente, hijo, hermanos) usan estos punteros.
 struct ElementRef {
   std::string_view tag;
-  std::string_view id;
+  std::string id;   // dueño: Element::attr() devuelve un temporal
   const std::vector<std::string>* classes = nullptr;
   const std::vector<std::pair<std::string,std::string>>* attributes = nullptr;
   const ElementRef* parent = nullptr;

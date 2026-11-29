@@ -52,7 +52,7 @@ struct Element : Node {
     attrs.push_back({k,v});
   }
   bool has_class(std::string_view cls) const {
-    std::string_view c = attr("class");
+    std::string c = attr("class");  // attr() devuelve por valor
     size_t i=0;
     while(i < c.size()){
       while(i<c.size() && (c[i]==' '||c[i]=='\t'||c[i]=='\n'||c[i]=='\r')) i++;

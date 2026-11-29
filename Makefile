@@ -42,7 +42,7 @@ build:
 # Render de prueba a PNG sin servidor: ./jpbrowser --dump out.png <url>
 test: $(BIN)
 	./$(BIN) --dump build/test-start.png about:start
-	./jpbrowser --dump build/test-github.png https://github.com || true
+	./$(BIN) --dump build/test-github.png https://github.com || true
 
 clean:
 	rm -rf build $(BIN)

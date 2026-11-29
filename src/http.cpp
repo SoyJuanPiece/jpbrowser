@@ -7,6 +7,7 @@
 #include <cstring>
 #include <cstdio>
 #include <cerrno>
+#include <chrono>
 #include <algorithm>
 
 #include "netcompat.hpp"   // sockets POSIX/Winsock
@@ -38,6 +39,8 @@ void X509_free(X509*);
 int SSL_CTX_set_verify(SSL_CTX*, int mode, void*);
 int SSL_set_verify(SSL*, int mode, void*);
 }
+#define SSL_ERROR_WANT_READ 2
+#define SSL_ERROR_WANT_WRITE 3
 #define SSL_CTRL_SET_TLSEXT_HOSTNAME 55
 #define TLSEXT_NAMETYPE_host_name 0
 #define SSL_VERIFY_NONE 0
@@ -88,12 +91,27 @@ struct Socket {
   // escribe todo con timeout
   bool write_all(const uint8_t* data, size_t n, int timeout_ms){
     size_t off=0;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     while(off<n){
       if(!wait_io(POLLOUT, timeout_ms)) return false;
       ssize_t r;
-      if(tls) r = SSL_write(ssl, data+off, (int)std::min(n-off, (size_t)1<<20));
-      else r = ::send(fd, (const char*)(data+off), (int)std::min(n-off, (size_t)1<<30), JP_NOSIGNAL);
-      if(r<=0) return false;
+      if(tls){
+        r = SSL_write(ssl, data+off, (int)std::min(n-off, (size_t)1<<20));
+        if(r <= 0){
+          int e = SSL_get_error(ssl, r);
+          if(e == SSL_ERROR_WANT_WRITE || e == SSL_ERROR_WANT_READ){
+            auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          deadline - std::chrono::steady_clock::now()).count();
+            if(left <= 0) return false;
+            wait_io(e == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, (int)left);
+            continue;
+          }
+          return false;
+        }
+      } else {
+        r = ::send(fd, (const char*)(data+off), (int)std::min(n-off, (size_t)1<<30), JP_NOSIGNAL);
+        if(r<=0) return false;
+      }
       off += (size_t)r;
     }
     return true;
@@ -101,11 +119,24 @@ struct Socket {
 
   // lee hasta n bytes; 0 = EOF; -1 = timeout/error
   ssize_t read_some(uint8_t* buf, size_t n, int timeout_ms){
-    if(!wait_io(POLLIN, timeout_ms)) return -1;
-    ssize_t r;
-    if(tls) r = SSL_read(ssl, buf, (int)n);
-    else r = ::recv(fd, (char*)buf, (int)std::min(n, (size_t)1<<30), 0);
-    return r;
+    if(!tls){
+      if(!wait_io(POLLIN, timeout_ms)) return -1;
+      return ::recv(fd, (char*)buf, (int)std::min(n, (size_t)1<<30), 0);
+    }
+    // TLS: SSL_read puede devolver WANT_READ aunque haya datos en camino
+    // (el registro aún no llegó completo). Reintentar hasta agotar el plazo;
+    // antes se trataba como EOF y sitios como GitHub daban "Sin respuesta".
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    for(;;){
+      ssize_t r = SSL_read(ssl, buf, (int)n);
+      if(r > 0) return r;
+      int e = SSL_get_error(ssl, r);
+      if(e != SSL_ERROR_WANT_READ && e != SSL_ERROR_WANT_WRITE) return r;
+      auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - std::chrono::steady_clock::now()).count();
+      if(left <= 0) return -1;
+      if(!wait_io(e == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, (int)left)) return -1;
+    }
   }
 };
 
@@ -229,10 +260,21 @@ bool tls_handshake(Socket& s, const std::string& host, int timeout_ms){
   if(!s.wait_io(POLLOUT, timeout_ms)) return false;
   int r = SSL_connect(s.ssl);
   if(r != 1){
-    // puede requerir más IO
-    for(int i=0;i<10 && r!=1;i++){
-      if(!s.wait_io(POLLOUT|POLLIN, timeout_ms)) return false;
+    // Esperar el evento que pide OpenSSL (WANT_READ vs WANT_WRITE) con un
+    // plazo real. Antes se esperaba POLLOUT, que casi siempre está listo, y
+    // el bucle se agotaba en microsegundos antes de llegar el ServerHello:
+    // cualquier HTTPS fallaba en redes con algo de latencia.
+    int err = SSL_get_error(s.ssl, r);
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while(err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE){
+      auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - std::chrono::steady_clock::now()).count();
+      if(left <= 0) break;
+      short ev = (err == SSL_ERROR_WANT_READ) ? POLLIN : POLLOUT;
+      if(!s.wait_io(ev, (int)left)) break;
       r = SSL_connect(s.ssl);
+      if(r == 1) break;
+      err = SSL_get_error(s.ssl, r);
     }
     if(r != 1) return false;
   }
