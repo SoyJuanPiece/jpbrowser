@@ -72,10 +72,13 @@ jobs:
             Write-Host "::error::la ventana NO responde durante la carga (fetch en hilo de UI)"
             exit 1
           }
-          # sin consola: la ventana principal debe ser el navegador con título de página
-          $p.Refresh()
-          if ($p.MainWindowTitle -notlike "*JPBrowser*") {
-            Write-Host "::error::MainWindowTitle no contiene JPBrowser: $($p.MainWindowTitle) — consola en vez de app, o sin título"
+          # la ventana de JPBrowser (por su clase, no MainWindowTitle) debe
+          # llevar el título de la página
+          $allw = [JpW]::Dump($p.Id)
+          Write-Host "::notice::ventanas del proceso: $allw"
+          $vt = [JpW]::TitleByClass($p.Id, 'JPBrowserWindow')
+          if ($vt -notlike "*JPBrowser*") {
+            Write-Host "::error::ventana JPBrowserWindow con titulo '$vt' (dump: $allw)"
             exit 1
           }
           # píxel del chrome: debe ser oscuro (32,34,38) — detecta UI lavada
