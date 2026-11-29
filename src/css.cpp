@@ -1006,7 +1006,7 @@ static void apply_declaration(Style& st, const std::string& prop, const std::str
   }
   if(starts_with(prop, "border-")){
     auto rest = prop.substr(7);
-    if(rest=="width"){ if(parse_length(val, *(Length*)nullptr)){ Length l; parse_length(val,l); st.border_width[0]=st.border_width[1]=st.border_width[2]=st.border_width[3]=l.px; } return; }
+    if(rest=="width"){ Length l; if(parse_length(val, l)){ st.border_width[0]=st.border_width[1]=st.border_width[2]=st.border_width[3]=l.px; } return; }
     if(rest=="style"){
       BorderStyle bs=BorderStyle::Solid;
       if(lv1=="none"||lv1=="hidden") bs=BorderStyle::None;

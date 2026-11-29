@@ -817,10 +817,12 @@ void FontDb::add_font_dir(const std::string& dir){
     Entry e;
     e.path = f;
     e.family = std::move(m.family);
+    e.family_lc = to_lower(e.family);
     e.weight = m.weight;
     e.italic = m.italic;
     entries.push_back(std::move(e));
   }
+  resolve_cache.clear(); // nuevas fuentes pueden cambiar la mejor cara
 }
 
 void FontDb::scan_system(){
@@ -872,6 +874,19 @@ size_t FontDb::count() const { return entries.size(); }
 std::shared_ptr<Font> FontDb::resolve(const std::vector<std::string>& families,
                                       const std::string& generic, int weight, bool italic){
   scan_system();
+  // clave de la petición: mismos argumentos → mismo Font (evita escanear cientos
+  // de fuentes por cada palabra de la página)
+  std::string key;
+  key.reserve(48);
+  for(auto& f : families){ key += to_lower(trim(f)); key.push_back('\x1f'); }
+  key += generic; key.push_back('\x1f');
+  key += std::to_string(weight); key.push_back('\x1f');
+  key += italic ? '1' : '0';
+  if(auto it = resolve_cache.find(key); it != resolve_cache.end()) return it->second;
+  auto remember = [&](std::shared_ptr<Font> f){
+    resolve_cache.emplace(key, f);
+    return f;
+  };
   // puntuación: cercanía de peso + coincidencia de estilo (italic real > sintético)
   auto score = [&](const Entry& e){
     int s = std::abs(e.weight - weight);
@@ -899,17 +914,17 @@ std::shared_ptr<Font> FontDb::resolve(const std::vector<std::string>& families,
     // familia exacta: elegir la cara más cercana a weight/italic
     std::vector<size_t> cands;
     for(size_t i=0;i<entries.size();i++){
-      std::string fl = to_lower(entries[i].family);
-      if(fl == lf) cands.push_back(i);
+      if(entries[i].family_lc == lf) cands.push_back(i);
     }
-    if(!cands.empty()) return pick_best(cands);
-    // coincidencia parcial
+    if(!cands.empty()) return remember(pick_best(cands));
+    // coincidencia parcial: solo contra familias no vacías
     cands.clear();
     for(size_t i=0;i<entries.size();i++){
-      std::string fl = to_lower(entries[i].family);
+      const std::string& fl = entries[i].family_lc;
+      if(fl.empty()) continue;
       if(fl.find(lf) != std::string::npos || lf.find(fl) != std::string::npos) cands.push_back(i);
     }
-    if(!cands.empty()) return pick_best(cands);
+    if(!cands.empty()) return remember(pick_best(cands));
   }
   // genérico: mismo nombre de familia que el fallback, mejor cara
   std::string g = generic;
@@ -920,10 +935,10 @@ std::shared_ptr<Font> FontDb::resolve(const std::vector<std::string>& families,
     std::string ffl = to_lower(fb->family());
     std::vector<size_t> cands;
     for(size_t i=0;i<entries.size();i++)
-      if(to_lower(entries[i].family) == ffl) cands.push_back(i);
-    if(!cands.empty()) return pick_best(cands);
+      if(entries[i].family_lc == ffl) cands.push_back(i);
+    if(!cands.empty()) return remember(pick_best(cands));
   }
-  return fb;
+  return remember(fb);
 }
 
 } // namespace jp
