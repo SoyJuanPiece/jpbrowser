@@ -77,7 +77,20 @@ public:
 
 private:
   FontDb() = default;
-  std::vector<std::shared_ptr<Font>> fonts;
+
+  // Índice ligero: se leen solo las tablas name/OS/2 de cada archivo.
+  // El TTF completo se carga la primera vez que la página usa esa familia,
+  // así arrancar no cuesta cientos de MB en C:/Windows/Fonts.
+  struct Entry {
+    std::string path;
+    std::string family;     // tabla name (o nombre del archivo)
+    int weight = 400;       // OS/2 usWeightClass
+    bool italic = false;
+    std::shared_ptr<Font> font;  // carga perezosa, se conserva
+  };
+  std::shared_ptr<Font> load(Entry& e);
+
+  std::vector<Entry> entries;
   std::shared_ptr<Font> fallback_sans, fallback_serif, fallback_mono;
   bool scanned = false;
 };

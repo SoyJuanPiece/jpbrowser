@@ -54,6 +54,147 @@ Font::~Font() = default;
 
 static bool parse_tables(std::vector<uint8_t>& data, Font::Impl* im);
 
+// ---------- metadatos sin cargar el archivo completo ----------
+// Para arrancar basta saber familia/peso/estilo de cada TTF. Leer los ~400
+// archivos de C:/Windows/Fonts enteros costaba segundos y cientos de MB; aquí
+// solo se leen el directorio de tablas, 'name' y 'OS/2'.
+struct NameRec { std::string family, subfamily; };
+
+static void parse_name_table(const uint8_t* np, size_t n, NameRec& out){
+  if(!np || n < 6) return;
+  uint16_t count = rd16(np+2);
+  uint16_t str_off = rd16(np+4);
+  for(uint16_t i=0;i<count;i++){
+    const uint8_t* r = np + 6 + (size_t)i*12;
+    if((size_t)(r - np) + 12 > n) break;
+    uint16_t platform = rd16(r);
+    uint16_t encoding = rd16(r+2);
+    uint16_t name_id = rd16(r+6);
+    uint16_t len = rd16(r+8);
+    uint16_t off = rd16(r+10);
+    if(name_id != 1 && name_id != 2) continue; // familia / subfamilia
+    if((size_t)str_off + off + len > n) continue;
+    const uint8_t* sp = np + str_off + off;
+    std::string name;
+    if(platform == 3 && (encoding == 1 || encoding == 10)){
+      // UTF-16BE
+      for(uint16_t k=0;k+1<len;k+=2){
+        uint16_t c = rd16(sp+k);
+        if(c < 0x80) name.push_back((char)c);
+        else if(c < 0x800){ name.push_back((char)(0xC0|(c>>6))); name.push_back((char)(0x80|(c&0x3F))); }
+        else { name.push_back((char)(0xE0|(c>>12))); name.push_back((char)(0x80|((c>>6)&0x3F))); name.push_back((char)(0x80|(c&0x3F))); }
+      }
+    } else if(platform == 1){
+      name.assign((const char*)sp, len);
+    } else continue;
+    if(name.empty()) continue;
+    if(name_id == 1){ if(out.family.empty()) out.family = name; }
+    else { if(out.subfamily.empty()) out.subfamily = name; }
+  }
+}
+
+struct FontMeta {
+  std::string family, subfamily;
+  int weight = 400;
+  bool italic = false;
+};
+
+static bool read_at(std::ifstream& f, uint32_t off, void* dst, size_t n){
+  if(n == 0) return true;
+  f.clear();
+  f.seekg((std::streamoff)off, std::ios::beg);
+  if(!f) return false;
+  f.read((char*)dst, (std::streamsize)n);
+  return (size_t)f.gcount() == n;
+}
+
+// Devuelve false si el archivo no sirve (CFF, corrupto, sin cmap…), igual
+// que hacía parse_tables al cargarlo entero.
+static bool read_meta(const std::string& path, int ttc_index, FontMeta& m){
+  std::ifstream f(path, std::ios::binary);
+  if(!f) return false;
+  f.seekg(0, std::ios::end);
+  std::streamoff end = f.tellg();
+  if(end < 12) return false;
+  uint64_t fsize = (uint64_t)end;
+
+  uint8_t hdr[16]{};
+  if(!read_at(f, 0, hdr, 12)) return false;
+  uint32_t base = 0;
+  if(rd32(hdr) == 0x74746366){ // 'ttcf'
+    if(fsize < 16 || !read_at(f, 0, hdr, 16)) return false;
+    uint32_t num = rd32(hdr+8);
+    if((uint32_t)ttc_index >= num) return false;
+    if(!read_at(f, 12 + (uint32_t)ttc_index*4, hdr, 4)) return false;
+    base = rd32(hdr);
+  }
+  if((uint64_t)base + 12 > fsize) return false;
+
+  uint8_t dh[12]{};
+  if(!read_at(f, base, dh, 12)) return false;
+  uint32_t scaler = rd32(dh);
+  if(scaler != 0x00010000 && scaler != 0x4F54544F /*OTTO*/ && scaler != 0x74727565 /*true*/)
+    return false;
+  uint16_t num_tables = rd16(dh+4);
+  if(!num_tables) return false;
+  if((uint64_t)base + 12 + (uint64_t)num_tables*16 > fsize) return false;
+
+  std::vector<uint8_t> dir((size_t)num_tables*16);
+  if(!read_at(f, base + 12, dir.data(), dir.size())) return false;
+
+  uint32_t name_off = 0, name_len = 0, os2_off = 0, os2_len = 0;
+  bool cff = false, has_head = false, has_hhea = false, has_maxp = false, has_cmap = false;
+  for(uint16_t i=0;i<num_tables;i++){
+    const uint8_t* e = dir.data() + (size_t)i*16;
+    uint32_t tag = rd32(e), off = rd32(e+8), len = rd32(e+12);
+    if((uint64_t)off > fsize) continue;
+    if((uint64_t)off + len > fsize) len = (uint32_t)(fsize - off);
+    switch(tag){
+      case 0x68656164: has_head = true; break;              // head
+      case 0x68686561: has_hhea = true; break;              // hhea
+      case 0x6D617870: has_maxp = true; break;              // maxp
+      case 0x636D6170: has_cmap = true; break;              // cmap
+      case 0x6E616D65: name_off = off; name_len = len; break; // name
+      case 0x4F532F32: os2_off = off; os2_len = len; break;   // OS/2
+      case 0x43464620: cff = true; break;                     // CFF
+    }
+  }
+  if(!has_head || !has_hhea || !has_maxp || !has_cmap) return false;
+  if(cff) return false; // sin soporte CFF aún
+
+  if(name_off && name_len){
+    std::vector<uint8_t> nb(std::min<uint32_t>(name_len, 256u*1024u));
+    if(read_at(f, name_off, nb.data(), nb.size())){
+      NameRec nr;
+      parse_name_table(nb.data(), nb.size(), nr);
+      m.family = nr.family;
+      m.subfamily = nr.subfamily;
+    }
+  }
+
+  if(os2_off && os2_len >= 8){
+    uint8_t o[64]{};
+    size_t want = std::min<size_t>(sizeof o, os2_len);
+    if(read_at(f, os2_off, o, want)){
+      uint16_t w = rd16(o+4);
+      if(w >= 1 && w <= 1000) m.weight = w;
+      if(want >= 64){
+        uint16_t fs = rd16(o+62);
+        m.italic = (fs & 0x1) != 0;
+        if((fs & 0x20) && m.weight < 700) m.weight = 700;
+      }
+    }
+  }
+
+  std::string sub = to_lower(m.subfamily);
+  if(sub.find("bold") != std::string::npos && m.weight < 700) m.weight = 700;
+  if(sub.find("italic") != std::string::npos || sub.find("oblique") != std::string::npos)
+    m.italic = true;
+
+  if(m.family.empty()) m.family = fs::path(path).stem().string();
+  return true;
+}
+
 std::shared_ptr<Font> Font::open_file(const std::string& path, int ttc_index){
   std::ifstream f(path, std::ios::binary);
   if(!f) return nullptr;
@@ -139,37 +280,10 @@ static bool parse_tables(std::vector<uint8_t>& data, Font::Impl* im){
 
   // name table → familia
   if(im->off_name && im->off_name+6 <= data.size()){
-    const uint8_t* np = data.data()+im->off_name;
-    uint16_t count = rd16(np+2);
-    uint16_t str_off = rd16(np+4);
-    for(uint16_t i=0;i<count;i++){
-      const uint8_t* r = np + 6 + i*12;
-      if(r+12 > data.data()+data.size()) break;
-      uint16_t platform = rd16(r);
-      uint16_t encoding = rd16(r+2);
-      uint16_t lang = rd16(r+4);
-      uint16_t name_id = rd16(r+6);
-      uint16_t len = rd16(r+8);
-      uint16_t off = rd16(r+10);
-      if(name_id != 1 && name_id != 2) continue; // familia / subfamilia
-      if(str_off + off + len > data.size()) continue;
-      const uint8_t* sp = np + str_off + off;
-      std::string name;
-      if(platform == 3 && encoding == 1 || platform == 3 && encoding == 10){
-        // UTF-16BE
-        for(uint16_t k=0;k+1<len;k+=2){
-          uint16_t c = rd16(sp+k);
-          if(c < 0x80) name.push_back((char)c);
-          else if(c < 0x800){ name.push_back((char)(0xC0|(c>>6))); name.push_back((char)(0x80|(c&0x3F))); }
-          else { name.push_back((char)(0xE0|(c>>12))); name.push_back((char)(0x80|((c>>6)&0x3F))); name.push_back((char)(0x80|(c&0x3F))); }
-        }
-      } else if(platform == 1){
-        name.assign((const char*)sp, len);
-      } else continue;
-      if(name.empty()) continue;
-      if(name_id == 1){ if(im->family_name.empty()) im->family_name = name; }
-      else { if(im->subfamily.empty()) im->subfamily = name; }
-    }
+    NameRec nr;
+    parse_name_table(data.data()+im->off_name, data.size()-im->off_name, nr);
+    im->family_name = nr.family;
+    im->subfamily = nr.subfamily;
   }
 
   // OS/2 → peso/estilo reales (fallback: nombre de subfamilia)
@@ -689,14 +803,23 @@ static void collect_fonts_in(const std::string& dir, int depth, std::vector<std:
   }
 }
 
+std::shared_ptr<Font> FontDb::load(Entry& e){
+  if(!e.font) e.font = Font::open_file(e.path);
+  return e.font;
+}
+
 void FontDb::add_font_dir(const std::string& dir){
   std::vector<std::string> files;
   collect_fonts_in(dir, 0, files);
   for(auto& f : files){
-    auto font = Font::open_file(f);
-    if(!font) continue;
-    if(font->has_cff()) continue; // sin soporte CFF aún
-    fonts.push_back(font);
+    FontMeta m;
+    if(!read_meta(f, 0, m)) continue; // CFF y archivos inválidos se descartan
+    Entry e;
+    e.path = f;
+    e.family = std::move(m.family);
+    e.weight = m.weight;
+    e.italic = m.italic;
+    entries.push_back(std::move(e));
   }
 }
 
@@ -717,16 +840,16 @@ void FontDb::scan_system(){
   auto find_family = [&](std::initializer_list<const char*> names)->std::shared_ptr<Font>{
     for(auto* n : names){
       std::string ln = to_lower(n);
-      std::shared_ptr<Font> any;
-      for(auto& f : fonts){
-        std::string fl = to_lower(f->family());
+      int any = -1;
+      for(size_t i=0;i<entries.size();i++){
+        std::string fl = to_lower(entries[i].family);
         if(fl == ln || fl.find(ln) != std::string::npos){
           // preferir la cara regular para el fallback por defecto
-          if(!f->is_bold() && !f->is_italic()) return f;
-          if(!any) any = f;
+          if(entries[i].weight < 600 && !entries[i].italic) return load(entries[i]);
+          if(any < 0) any = (int)i;
         }
       }
-      if(any) return any;
+      if(any >= 0) return load(entries[any]);
     }
     return nullptr;
   };
@@ -736,7 +859,7 @@ void FontDb::scan_system(){
                                 "Noto Serif","FreeSerif","Georgia"});
   fallback_mono  = find_family({"DejaVu Sans Mono","Liberation Mono","Consolas","Courier New",
                                 "Menlo","Monaco","Noto Sans Mono","Ubuntu Mono"});
-  if(!fallback_sans && !fonts.empty()) fallback_sans = fonts[0];
+  if(!fallback_sans && !entries.empty()) fallback_sans = load(entries[0]);
   if(!fallback_serif) fallback_serif = fallback_sans;
   if(!fallback_mono) fallback_mono = fallback_sans;
 }
@@ -744,26 +867,27 @@ void FontDb::scan_system(){
 std::shared_ptr<Font> FontDb::default_sans(){ scan_system(); return fallback_sans; }
 std::shared_ptr<Font> FontDb::default_serif(){ scan_system(); return fallback_serif; }
 std::shared_ptr<Font> FontDb::default_mono(){ scan_system(); return fallback_mono; }
-size_t FontDb::count() const { return fonts.size(); }
+size_t FontDb::count() const { return entries.size(); }
 
 std::shared_ptr<Font> FontDb::resolve(const std::vector<std::string>& families,
                                       const std::string& generic, int weight, bool italic){
   scan_system();
   // puntuación: cercanía de peso + coincidencia de estilo (italic real > sintético)
-  auto score = [&](const std::shared_ptr<Font>& f){
-    int s = std::abs(f->weight() - weight);
-    if(f->is_italic() != italic) s += 300;
+  auto score = [&](const Entry& e){
+    int s = std::abs(e.weight - weight);
+    if(e.italic != italic) s += 300;
     else if(italic) s -= 50;
     return s;
   };
-  auto pick_best = [&](std::vector<std::shared_ptr<Font>> cands)->std::shared_ptr<Font>{
-    std::shared_ptr<Font> best;
-    int bs = 0;
-    for(auto& f : cands){
-      int s = score(f);
-      if(!best || s < bs){ best = f; bs = s; }
+  // solo se carga el TTF de la cara elegida
+  auto pick_best = [&](const std::vector<size_t>& cands)->std::shared_ptr<Font>{
+    size_t best = cands[0];
+    int bs = score(entries[best]);
+    for(size_t i : cands){
+      int s = score(entries[i]);
+      if(s < bs){ best = i; bs = s; }
     }
-    return best;
+    return load(entries[best]);
   };
   for(auto& fam : families){
     std::string f = trim(fam);
@@ -773,19 +897,19 @@ std::shared_ptr<Font> FontDb::resolve(const std::vector<std::string>& families,
       continue; // genéricos al final
     }
     // familia exacta: elegir la cara más cercana a weight/italic
-    std::vector<std::shared_ptr<Font>> cands;
-    for(auto& font : fonts){
-      std::string fl = to_lower(font->family());
-      if(fl == lf) cands.push_back(font);
+    std::vector<size_t> cands;
+    for(size_t i=0;i<entries.size();i++){
+      std::string fl = to_lower(entries[i].family);
+      if(fl == lf) cands.push_back(i);
     }
-    if(!cands.empty()) return pick_best(std::move(cands));
+    if(!cands.empty()) return pick_best(cands);
     // coincidencia parcial
     cands.clear();
-    for(auto& font : fonts){
-      std::string fl = to_lower(font->family());
-      if(fl.find(lf) != std::string::npos || lf.find(fl) != std::string::npos) cands.push_back(font);
+    for(size_t i=0;i<entries.size();i++){
+      std::string fl = to_lower(entries[i].family);
+      if(fl.find(lf) != std::string::npos || lf.find(fl) != std::string::npos) cands.push_back(i);
     }
-    if(!cands.empty()) return pick_best(std::move(cands));
+    if(!cands.empty()) return pick_best(cands);
   }
   // genérico: mismo nombre de familia que el fallback, mejor cara
   std::string g = generic;
@@ -794,10 +918,10 @@ std::shared_ptr<Font> FontDb::resolve(const std::vector<std::string>& families,
   else if(g=="monospace"||g=="mono") fb = fallback_mono;
   if(fb){
     std::string ffl = to_lower(fb->family());
-    std::vector<std::shared_ptr<Font>> cands;
-    for(auto& font : fonts)
-      if(to_lower(font->family()) == ffl) cands.push_back(font);
-    if(!cands.empty()) return pick_best(std::move(cands));
+    std::vector<size_t> cands;
+    for(size_t i=0;i<entries.size();i++)
+      if(to_lower(entries[i].family) == ffl) cands.push_back(i);
+    if(!cands.empty()) return pick_best(cands);
   }
   return fb;
 }

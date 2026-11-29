@@ -9,8 +9,12 @@
 #include <cerrno>
 #include <chrono>
 #include <algorithm>
+#include <mutex>
 
 #include "netcompat.hpp"   // sockets POSIX/Winsock
+
+// protege el cookie jar global: varios hilos bajan recursos a la vez
+static std::mutex g_cookie_mu;
 
 // ---- bindings OpenSSL mínimos (ABI de libssl/libcrypto del sistema) ----
 extern "C" {
@@ -239,17 +243,23 @@ bool tcp_connect(const std::string& host, const std::string& port, int timeout_m
   return ok;
 }
 
-bool tls_handshake(Socket& s, const std::string& host, int timeout_ms){
+// El contexto TLS es compartido: se crea una sola vez y de forma segura
+// entre hilos (las imágenes se bajan en paralelo).
+static SSL_CTX* tls_ctx(){
+  static std::once_flag once;
   static SSL_CTX* ctx = nullptr;
-  static bool init = false;
-  if(!init){
+  std::call_once(once, []{
     ctx = SSL_CTX_new(TLS_client_method());
     if(ctx){
       SSL_CTX_set_default_verify_paths(ctx);
       SSL_CTX_ctrl(ctx, 44 /*SSL_CTRL_SET_MIN_PROTO_VERSION*/, 0x303 /*TLS1_2*/, nullptr);
     }
-    init = true;
-  }
+  });
+  return ctx;
+}
+
+bool tls_handshake(Socket& s, const std::string& host, int timeout_ms){
+  SSL_CTX* ctx = tls_ctx();
   if(!ctx) return false;
   s.ssl = SSL_new(ctx);
   if(!s.ssl) return false;
@@ -325,10 +335,13 @@ HttpResponse do_fetch_once(const std::string& url, const HttpRequestOptions& opt
   req += "Accept-Language: es-ES,es;q=0.9,en;q=0.8\r\n";
   req += "Connection: close\r\n";
   if(!opts.referer.empty()) req += "Referer: " + opts.referer + "\r\n";
-  if(!cookie_jar.empty()){
-    std::string ck;
-    for(auto& [k,v] : cookie_jar){ if(!ck.empty()) ck += "; "; ck += k + "=" + v; }
-    req += "Cookie: " + ck + "\r\n";
+  {
+    std::lock_guard lk(g_cookie_mu);
+    if(!cookie_jar.empty()){
+      std::string ck;
+      for(auto& [k,v] : cookie_jar){ if(!ck.empty()) ck += "; "; ck += k + "=" + v; }
+      req += "Cookie: " + ck + "\r\n";
+    }
   }
   if(!opts.body.empty()){
     req += "Content-Length: " + to_str((long)opts.body.size()) + "\r\n";
@@ -371,7 +384,10 @@ HttpResponse do_fetch_once(const std::string& url, const HttpRequestOptions& opt
       if(name=="content-type") resp.content_type = value;
       else if(name=="content-encoding") ce = to_lower(value);
       else if(name=="transfer-encoding") te = to_lower(value);
-      else if(name=="set-cookie") collect_cookies(value, u->host, cookie_jar);
+      else if(name=="set-cookie"){
+        std::lock_guard lk(g_cookie_mu);
+        collect_cookies(value, u->host, cookie_jar);
+      }
       else if(name=="location") loc = value;
       else if(name=="content-length" && sc.empty()) sc = value;
     }
