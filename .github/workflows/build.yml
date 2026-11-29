@@ -33,10 +33,12 @@ jobs:
         run: |
           set -o pipefail
           make -j2 2>&1 | tee build.log || {
-            echo "--- últimos 60 líneas ---"
-            tail -60 build.log
-            echo "--- errores ---"
-            grep -E "error:|cannot find|undefined reference|No rule" build.log | head -40 | sed 's/^/::error /'
+            errs=$(grep -iE "error:|cannot find|undefined reference|no rule to make" build.log | head -50)
+            if [ -n "$errs" ]; then
+              printf '%s\n' "$errs" | sed 's/^/::error::/'
+            else
+              tail -40 build.log | sed 's/^/::error::/'
+            fi
             exit 2
           }
 
