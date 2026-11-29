@@ -98,7 +98,8 @@ static const char* SHELL = R"HTML(<!DOCTYPE html>
   });
   overlay.addEventListener('wheel', e=>{
     const [x,y] = scaleXY(e.clientX, e.clientY);
-    send({type:'wheel', x, y, dy: e.deltaY, dx: e.deltaX});
+    // deltaY es negativo al girar arriba; el motor usa dy>0 para subir
+    send({type:'wheel', x, y, dy: -e.deltaY, dx: -e.deltaX});
     e.preventDefault();
   }, {passive:false});
   overlay.addEventListener('contextmenu', e=>e.preventDefault());

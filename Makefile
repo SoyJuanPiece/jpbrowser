@@ -8,7 +8,7 @@ ifeq ($(OS),Windows_NT)
   # -static liga libstdc++/winpthreads/openssl estáticos → un solo .exe
   BIN      := jpbrowser.exe
   SSL_LIBS := -lssl -lcrypto
-  EXTRA_LIBS := -lws2_32 -lcrypt32 -lbcrypt -static -static-libgcc -static-libstdc++
+  EXTRA_LIBS := -lws2_32 -lcrypt32 -lbcrypt -luser32 -lgdi32 -static -static-libgcc -static-libstdc++
 else
   # ---- POSIX: encontrar libssl/libcrypto (con o sin -dev instalado) ----
   BIN      := jpbrowser

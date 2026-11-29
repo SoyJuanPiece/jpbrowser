@@ -53,6 +53,7 @@ public:
 
   // acceso para el servidor
   std::vector<uint8_t> snapshot_png();        // PNG del frame actual
+  bool copy_frame(std::vector<uint8_t>& out, int& w, int& h); // RGBA8 crudo (ventana nativa)
   std::string cursor() const;                 // "default"|"pointer"|"text"|"grab"
   uint64_t frame_version() const;
   int width() const { return vw; }
