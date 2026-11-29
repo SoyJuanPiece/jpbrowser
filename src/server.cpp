@@ -3,17 +3,14 @@
 #include "util.hpp"
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <thread>
 #include <atomic>
 #include <chrono>
 
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <poll.h>
+#include "netcompat.hpp"   // sockets POSIX/Winsock
 #include <signal.h>
 
 namespace jp {
@@ -255,7 +252,7 @@ static bool send_all(int fd, const void* data, size_t n){
   const char* p = (const char*)data;
   size_t off = 0;
   while(off < n){
-    ssize_t r = ::send(fd, p+off, n-off, MSG_NOSIGNAL);
+    ssize_t r = ::send(fd, p+off, (int)std::min(n-off, (size_t)1<<30), JP_NOSIGNAL);
     if(r <= 0) return false;
     off += (size_t)r;
   }
@@ -329,9 +326,12 @@ static bool read_request(int fd, std::string& method, std::string& path, std::st
 }
 
 void run_server(BrowserEngine& engine, int port){
-  signal(SIGPIPE, SIG_IGN);
+  jpnet::init();
+#ifdef SIGPIPE
+  signal(SIGPIPE, SIG_IGN);   // Windows no tiene SIGPIPE
+#endif
 
-  int srv = ::socket(AF_INET, SOCK_STREAM, 0);
+  int srv = (int)::socket(AF_INET, SOCK_STREAM, 0);
   if(srv < 0){ perror("socket"); return; }
   int one = 1;
   setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -339,8 +339,8 @@ void run_server(BrowserEngine& engine, int port){
   addr.sin_family = AF_INET;
   addr.sin_addr.s_addr = htonl(INADDR_ANY);
   addr.sin_port = htons((uint16_t)port);
-  if(bind(srv, (sockaddr*)&addr, sizeof addr) < 0){ perror("bind"); ::close(srv); return; }
-  if(listen(srv, 64) < 0){ perror("listen"); ::close(srv); return; }
+  if(bind(srv, (sockaddr*)&addr, sizeof addr) < 0){ perror("bind"); jpnet::closesock(srv); return; }
+  if(listen(srv, 64) < 0){ perror("listen"); jpnet::closesock(srv); return; }
   printf("JPBrowser sirviendo en http://0.0.0.0:%d\n", port);
   fflush(stdout);
 
@@ -358,17 +358,16 @@ void run_server(BrowserEngine& engine, int port){
   while(true){
     sockaddr_in cli{};
     socklen_t cl = sizeof cli;
-    int fd = accept(srv, (sockaddr*)&cli, &cl);
+    int fd = (int)accept(srv, (sockaddr*)&cli, &cl);
     if(fd < 0) continue;
 
     // timeout de lectura
-    struct timeval tv{8, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    jpnet::rcv_timeout(fd, 8000);
 
     std::thread([fd, &engine, t_start]{
       std::string method, path, body;
       if(!read_request(fd, method, path, body)){
-        ::close(fd); return;
+        jpnet::closesock(fd); return;
       }
       // quitar query
       std::string query;
@@ -422,7 +421,7 @@ void run_server(BrowserEngine& engine, int port){
       else {
         send_response_str(fd, 404, "Not Found", "text/plain", "Not found");
       }
-      ::close(fd);
+      jpnet::closesock(fd);
     }).detach();
   }
 }

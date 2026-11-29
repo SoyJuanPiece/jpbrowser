@@ -9,15 +9,7 @@
 #include <cerrno>
 #include <algorithm>
 
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <netdb.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <arpa/inet.h>
+#include "netcompat.hpp"   // sockets POSIX/Winsock
 
 // ---- bindings OpenSSL mínimos (ABI de libssl/libcrypto del sistema) ----
 extern "C" {
@@ -86,14 +78,11 @@ struct Socket {
   ~Socket(){ close_all(); }
   void close_all(){
     if(ssl){ SSL_shutdown(ssl); SSL_free(ssl); ssl=nullptr; }
-    if(fd>=0){ ::close(fd); fd=-1; }
+    if(fd>=0){ jpnet::closesock(fd); fd=-1; }
   }
 
   bool wait_io(short events, int timeout_ms){
-    if(fd<0) return false;
-    struct pollfd p{fd, events, 0};
-    int r = poll(&p, 1, timeout_ms);
-    return r>0 && (p.revents & events);
+    return jpnet::wait_io(fd, events, timeout_ms);
   }
 
   // escribe todo con timeout
@@ -103,7 +92,7 @@ struct Socket {
       if(!wait_io(POLLOUT, timeout_ms)) return false;
       ssize_t r;
       if(tls) r = SSL_write(ssl, data+off, (int)std::min(n-off, (size_t)1<<20));
-      else r = ::send(fd, data+off, n-off, MSG_NOSIGNAL);
+      else r = ::send(fd, (const char*)(data+off), (int)std::min(n-off, (size_t)1<<30), JP_NOSIGNAL);
       if(r<=0) return false;
       off += (size_t)r;
     }
@@ -115,7 +104,7 @@ struct Socket {
     if(!wait_io(POLLIN, timeout_ms)) return -1;
     ssize_t r;
     if(tls) r = SSL_read(ssl, buf, (int)n);
-    else r = ::recv(fd, buf, n, 0);
+    else r = ::recv(fd, (char*)buf, (int)std::min(n, (size_t)1<<30), 0);
     return r;
   }
 };
@@ -184,6 +173,7 @@ struct BufReader {
 
 // resuelve y conecta TCP
 bool tcp_connect(const std::string& host, const std::string& port, int timeout_ms, Socket& s){
+  jpnet::init();
   struct addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -192,29 +182,27 @@ bool tcp_connect(const std::string& host, const std::string& port, int timeout_m
 
   bool ok = false;
   for(auto* ai = res; ai; ai = ai->ai_next){
-    int fd = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+    int fd = (int)::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
     if(fd < 0) continue;
     // non-blocking connect con timeout
-    int fl = fcntl(fd, F_GETFL, 0);
-    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
-    int r = ::connect(fd, ai->ai_addr, ai->ai_addrlen);
-    if(r < 0 && errno == EINPROGRESS){
-      struct pollfd p{fd, POLLOUT, 0};
-      if(poll(&p, 1, timeout_ms) > 0){
-        int err = 0; socklen_t el = sizeof err;
-        getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el);
+    jpnet::set_nonblock(fd, true);
+    int r = ::connect(fd, ai->ai_addr, (int)ai->ai_addrlen);
+    if(r < 0 && jpnet::connect_in_progress()){
+      if(jpnet::wait_io(fd, POLLOUT, timeout_ms)){
+        int err = 0;
+        jpnet::so_error(fd, err);
         r = err == 0 ? 0 : -1;
       } else r = -1;
     }
     if(r == 0){
-      fcntl(fd, F_SETFL, fl);
+      jpnet::set_nonblock(fd, false);
       int one = 1;
-      setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+      setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof one);
       s.fd = fd;
       ok = true;
       break;
     }
-    ::close(fd);
+    jpnet::closesock(fd);
   }
   freeaddrinfo(res);
   return ok;

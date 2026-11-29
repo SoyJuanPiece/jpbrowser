@@ -3,19 +3,27 @@ CXX      ?= g++
 CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter -pthread -MMD -MP
 LDFLAGS  ?= -pthread
 
-# Encontrar libssl/libcrypto (con o sin -dev instalado)
-SSL_LIBS := $(shell $(CXX) -x c++ - -o /dev/null -lssl -lcrypto </dev/null 2>/dev/null && echo "-lssl -lcrypto" || echo "/usr/lib/x86_64-linux-gnu/libssl.so.3 /usr/lib/x86_64-linux-gnu/libcrypto.so.3")
+ifeq ($(OS),Windows_NT)
+  # ---- Windows (MinGW-w64 en MSYS2): exe portátil autocontenido ----
+  # -static liga libstdc++/winpthreads/openssl estáticos → un solo .exe
+  BIN      := jpbrowser.exe
+  SSL_LIBS := -lssl -lcrypto
+  EXTRA_LIBS := -lws2_32 -static -static-libgcc -static-libstdc++
+else
+  # ---- POSIX: encontrar libssl/libcrypto (con o sin -dev instalado) ----
+  BIN      := jpbrowser
+  SSL_LIBS := $(shell $(CXX) -x c++ - -o /dev/null -lssl -lcrypto </dev/null 2>/dev/null && echo "-lssl -lcrypto" || echo "/usr/lib/x86_64-linux-gnu/libssl.so.3 /usr/lib/x86_64-linux-gnu/libcrypto.so.3")
+  EXTRA_LIBS :=
+endif
 
 SRC := $(wildcard src/*.cpp)
 OBJ := $(SRC:src/%.cpp=build/%.o)
 DEP := $(OBJ:.o=.d)
 
-BIN := jpbrowser
-
 all: $(BIN)
 
 $(BIN): $(OBJ)
-	$(CXX) $(LDFLAGS) -o $@ $^ $(SSL_LIBS)
+	$(CXX) $(LDFLAGS) -o $@ $^ $(EXTRA_LIBS) $(SSL_LIBS)
 
 build/%.o: src/%.cpp | build
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
