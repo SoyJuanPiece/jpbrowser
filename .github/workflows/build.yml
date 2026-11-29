@@ -48,17 +48,32 @@ jobs:
           ./jpbrowser.exe --dump smoke-win.png about:test
           test -s smoke-win.png
 
-      - name: Smoke test (ventana nativa Win32)
+      - name: Smoke test (ventana nativa, debe responder durante fetch)
         shell: pwsh
         run: |
           $p = Start-Process .\jpbrowser.exe -PassThru
-          Start-Sleep -Seconds 6
-          if ($p.HasExited) {
-            Write-Host "::error::la ventana terminó con exit code $($p.ExitCode)"
+          for ($i = 0; $i -lt 30 -and $p.MainWindowHandle -eq 0; $i++) {
+            Start-Sleep -Milliseconds 500; $p.Refresh()
+          }
+          if ($p.MainWindowHandle -eq 0) { Write-Host "::error::sin ventana"; exit 1 }
+          if ($p.HasExited) { Write-Host "::error::crash al abrir"; exit 1 }
+          # navegar con teclado: el fetch NO debe congelar la UI
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type 'using System;using System.Runtime.InteropServices; public class JP { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); }'
+          [JP]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+          Start-Sleep -Milliseconds 300
+          [System.Windows.Forms.SendKeys]::SendWait("^l")
+          Start-Sleep -Milliseconds 200
+          [System.Windows.Forms.SendKeys]::SendWait("https://example.com{ENTER}")
+          Start-Sleep -Seconds 8
+          $p.Refresh()
+          if ($p.HasExited) { Write-Host "::error::crash tras navegar"; exit 1 }
+          if (-not $p.Responding) {
+            Write-Host "::error::la ventana NO responde durante la carga (fetch en hilo de UI)"
             exit 1
           }
           Stop-Process -Id $p.Id -Force
-          Write-Host "ventana nativa OK (proceso vivo 6s, sin navegador externo)"
+          Write-Host "ventana responsiva durante el fetch ✓"
 
       - name: Empaquetar portátil (zip)
         shell: pwsh

@@ -54,6 +54,10 @@ public:
   // acceso para el servidor
   std::vector<uint8_t> snapshot_png();        // PNG del frame actual
   bool copy_frame(std::vector<uint8_t>& out, int& w, int& h); // RGBA8 crudo (ventana nativa)
+  // Igual pero sin bloquear jamás: false si el motor está ocupado o si la
+  // versión `ver_io` ya es la actual (no copia en ese caso). Para hilos de UI.
+  bool copy_frame_nowait(std::vector<uint8_t>& out, int& w, int& h,
+                         uint64_t& ver_io, std::string* cursor_out = nullptr);
   std::string cursor() const;                 // "default"|"pointer"|"text"|"grab"
   uint64_t frame_version() const;
   int width() const { return vw; }

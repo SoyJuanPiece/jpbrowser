@@ -1063,6 +1063,19 @@ bool BrowserEngine::copy_frame(std::vector<uint8_t>& out, int& w, int& h){
   return true;
 }
 
+bool BrowserEngine::copy_frame_nowait(std::vector<uint8_t>& out, int& w, int& h,
+                                      uint64_t& ver_io, std::string* cursor_out){
+  std::unique_lock<std::mutex> lk(mu, std::try_to_lock);
+  if(!lk.owns_lock()) return false;          // motor ocupado (fetch/render): no esperar
+  if(frame.px.empty()) return false;
+  if(version == ver_io) return false;         // sin cambios: ni copiar
+  ver_io = version;
+  out = frame.px;
+  w = frame.w; h = frame.h;
+  if(cursor_out) *cursor_out = cursor_state;
+  return true;
+}
+
 // ======================== API para servidor ========================
 std::vector<uint8_t> BrowserEngine::snapshot_png(){
   std::lock_guard lk(mu);
