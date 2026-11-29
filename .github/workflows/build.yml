@@ -81,15 +81,7 @@ jobs:
           # píxel del chrome: debe ser oscuro (32,34,38) — detecta UI lavada
           try {
             Add-Type -AssemblyName System.Drawing
-            Add-Type @'
-              using System; using System.Runtime.InteropServices;
-              public class JpW {
-                [StructLayout(LayoutKind.Sequential)] public struct R { public int L,T,Rr,B; }
-                [StructLayout(LayoutKind.Sequential)] public struct P { public int X,Y; }
-                [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out R r);
-                [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref P p);
-              }
-              '@
+            Add-Type -Path (Join-Path $env:GITHUB_WORKSPACE 'installer/win_smoke_helpers.cs')
             $rc = New-Object JpW+R
             [JpW]::GetClientRect($p.MainWindowHandle, [ref]$rc) | Out-Null
             $pt = New-Object JpW+P; $pt.X = 100; $pt.Y = 10
