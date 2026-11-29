@@ -334,7 +334,7 @@ void run_server(BrowserEngine& engine, int port){
   int srv = (int)::socket(AF_INET, SOCK_STREAM, 0);
   if(srv < 0){ perror("socket"); return; }
   int one = 1;
-  setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, (const char*)&one, sizeof one);
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_addr.s_addr = htonl(INADDR_ANY);
