@@ -3,7 +3,7 @@
 ; Salida: dist\JPBrowser-Setup-win64.exe
 
 #define MyAppName "JPBrowser"
-#define MyAppVersion "0.1.6"
+#define MyAppVersion "0.1.7"
 #define MyAppPublisher "JPBrowser Project"
 #define MyAppExeName "jpbrowser.exe"
 

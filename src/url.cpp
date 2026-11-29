@@ -116,9 +116,11 @@ std::optional<Url> Url::parse(std::string_view raw, const Url* base){
     std::string combined = dir + std::string(ref);
     size_t q = combined.find('?');
     size_t h = combined.find('#');
-    std::string_view path_part = combined.substr(0, std::min(q==std::string::npos?combined.size():q,
-                                                             h==std::string::npos?combined.size():h));
-    u.path = normalize_path(std::string(path_part));
+    // ojo: combined.substr devuelve std::string temporal; guardarlo en string_view
+    // dejaba la vista colgando (stack-use-after-scope) y URLs corruptas.
+    std::string path_part = combined.substr(0, std::min(q==std::string::npos?combined.size():q,
+                                                        h==std::string::npos?combined.size():h));
+    u.path = normalize_path(path_part);
     if(q!=std::string::npos){
       size_t end = h==std::string::npos?combined.size():h;
       u.query = combined.substr(q+1, end-q-1);

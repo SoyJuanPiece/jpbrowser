@@ -84,6 +84,7 @@ private:
   struct Entry {
     std::string path;
     std::string family;     // tabla name (o nombre del archivo)
+    std::string family_lc;  // family en minúsculas (matching sin asignar)
     int weight = 400;       // OS/2 usWeightClass
     bool italic = false;
     std::shared_ptr<Font> font;  // carga perezosa, se conserva
@@ -91,6 +92,9 @@ private:
   std::shared_ptr<Font> load(Entry& e);
 
   std::vector<Entry> entries;
+  // La misma pila (familia, peso, estilo) se repite miles de veces por página;
+  // resolverla escaneando todas las fuentes cada vez dominaba el layout.
+  std::unordered_map<std::string, std::shared_ptr<Font>> resolve_cache;
   std::shared_ptr<Font> fallback_sans, fallback_serif, fallback_mono;
   bool scanned = false;
 };

@@ -2,7 +2,10 @@
 #include "layout.hpp"
 #include "util.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <deque>
 
 namespace jp {
@@ -675,6 +678,12 @@ struct LayoutCtx {
 
   void layout_box(LayoutBox* b, float x, float y, float avail_w);
 
+  // La geometría interna de una caja depende solo del ancho disponible: si se
+  // vuelve a pedir layout con el mismo ancho, basta trasladar el subárbol en
+  // vez de recalcularlo. Sin esto, un DOM anidado de flex (Instagram, 42
+  // niveles) re-layoutaba cada subárbol 3 veces por nivel → millones de cajas.
+  std::unordered_map<const LayoutBox*, float> memo_avail;
+
   float measure_text_height(const Style* st, std::shared_ptr<Font>& font_out, float& ascent, float& descent);
 };
 
@@ -1084,7 +1093,24 @@ void LayoutCtx::layout_inline_container(LayoutBox* container, float x, float y, 
 }
 
 // ---------- layout de un box ----------
+static void shift_subtree(LayoutBox* b, float dx, float dy){
+  b->x += dx; b->y += dy;
+  if(b->kind == LayoutBox::Text){ b->run.x += dx; b->run.y += dy; }
+  for(auto& c : b->children) shift_subtree(c.get(), dx, dy);
+}
+
 void LayoutCtx::layout_box(LayoutBox* b, float x, float y, float avail_w){
+  { // memo: mismo ancho → solo trasladar
+    auto mi = memo_avail.find(b);
+    if(mi != memo_avail.end() && mi->second == avail_w){
+      float dx = (x + b->margin_left) - b->x;
+      float dy = (y + b->margin_top) - b->y;
+      if(dx != 0 || dy != 0) shift_subtree(b, dx, dy);
+      return;
+    }
+    memo_avail[b] = avail_w;
+  }
+
   const Style* st = b->style;
   float em = em_of(st);
 
@@ -1561,6 +1587,11 @@ LayoutResult layout_document(Document* doc, const Stylesheet& sheet,
   }
   (void)combined_ready; (void)combined;
 
+  const bool lt_timing = getenv("JPB_TIMING") != nullptr;
+  auto lt_now = []{ return std::chrono::steady_clock::now(); };
+  auto lt_ms = [](auto a){ return (double)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-a).count()/1000.0; };
+  auto lt_t0 = lt_now();
+
   StyleCtx sc;
   sc.doc = doc;
   sc.sheet = &merged;
@@ -1654,6 +1685,8 @@ LayoutResult layout_document(Document* doc, const Stylesheet& sheet,
     // pero las copias en los vectores podrían desincronizarse si algo muta — no muta.
   }
 
+  double lt_refs = lt_timing ? lt_ms(lt_t0) : 0; lt_t0 = lt_now();
+
   // construir cajas + estilos
   BoxBuild bb;
   bb.sc = &sc;
@@ -1665,6 +1698,8 @@ LayoutResult layout_document(Document* doc, const Stylesheet& sheet,
   root->href = "";
 
   bb.build_children(doc->root.get(), root.get(), root_style, "");
+  if(lt_timing) fprintf(stderr, "[lt] refs=%.0f estilos=%.0f ms\n", lt_refs, lt_ms(lt_t0));
+  lt_t0 = lt_now();
 
   // layout
   LayoutCtx lc;
@@ -1672,6 +1707,7 @@ LayoutResult layout_document(Document* doc, const Stylesheet& sheet,
   lc.vh = viewport_h;
   LayoutBox* r = root.get();
   lc.layout_box(r, 0, 0, viewport_w);
+  if(lt_timing) fprintf(stderr, "[lt] posicionamiento=%.0f ms\n", lt_ms(lt_t0));
   // el html suele necesitar height auto completo
   if(root_style && root_style->height.is_auto){
     float maxb = 0;
