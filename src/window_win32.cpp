@@ -1,7 +1,11 @@
 // window_win32.cpp — shell nativo de Windows: ventana Win32 + GDI.
-// Dibuja el framebuffer del motor directamente (RGBA→BGRA, StretchDIBits)
-// y traduce input del sistema operativo a InputEvent. Sin dependencias de
-// navegadores ni librerías externas.
+//
+// Arquitectura anti-congelamiento (3 hilos de lógica):
+//   1. Hilo UI (wnd_proc + bucle): SOLO encola input y dibuja desde un caché
+//      local. Nunca espera el mutex del motor → jamás "(No responde)".
+//   2. Worker: drena la cola, llama engine.handle() (fetch, teclas, clics)
+//      y render_if_dirty(). Un fetch largo solo congela al worker.
+//   3. El hilo UI recoge el frame con copy_frame_nowait (try_lock) y repinta.
 #ifdef _WIN32
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -13,6 +17,11 @@
 #include <windows.h>
 #include <string>
 #include <vector>
+#include <deque>
+#include <mutex>
+#include <atomic>
+#include <thread>
+#include <chrono>
 #include <cstring>
 #include "engine.hpp"
 #include "window.hpp"
@@ -23,8 +32,19 @@ namespace {
 
 BrowserEngine* g_eng = nullptr;
 HWND g_hwnd = nullptr;
-std::vector<uint8_t> g_bgra;      // buffer de conversión para GDI
+
+// --- cola de input: UI → worker ---
+std::mutex g_qm;
+std::deque<InputEvent> g_queue;
+std::atomic<bool> g_running{false};
+
+// --- caché de frame para pintar (solo lo escribe el hilo UI) ---
+std::vector<uint8_t> g_rgba;
+std::vector<uint8_t> g_bgra;
+int g_fw = 0, g_fh = 0;
+bool g_have_frame = false;
 HCURSOR g_cur = nullptr;
+std::string g_cursor_name = "default";
 
 constexpr int kStartW = 1280;
 constexpr int kStartH = 900;
@@ -62,7 +82,6 @@ void cur_mods(bool& ctrl, bool& shift, bool& alt){
   alt   = (GetKeyState(VK_MENU)     & 0x8000) != 0;
 }
 
-// VK → nombre tipo e.key del navegador (solo las que el motor consume)
 std::string key_name(WPARAM vk){
   if(vk >= 'A' && vk <= 'Z') return std::string(1, (char)('a' + (vk - 'A')));
   if(vk >= '0' && vk <= '9') return std::string(1, (char)vk);
@@ -98,29 +117,51 @@ std::string key_name(WPARAM vk){
   }
 }
 
-void send_key(bool down, WPARAM vk){
-  if(!g_eng) return;
-  std::string k = key_name(vk);
-  if(k.empty()) return;
-  bool ctrl, shift, alt;
-  cur_mods(ctrl, shift, alt);
-  InputEvent ev;
-  ev.type = down ? InputEvent::KeyDown : InputEvent::KeyUp;
-  ev.key = k;
-  ev.ctrl = ctrl; ev.shift = shift; ev.alt = alt; ev.meta = false;
-  g_eng->handle(ev);
+// encola un evento; los MouseMove pendientes se colapsan (último gana)
+void enqueue(const InputEvent& ev){
+  std::lock_guard<std::mutex> lk(g_qm);
+  if(ev.type == InputEvent::MouseMove){
+    for(auto it = g_queue.begin(); it != g_queue.end(); ){
+      if(it->type == InputEvent::MouseMove) it = g_queue.erase(it);
+      else ++it;
+    }
+  }
+  g_queue.push_back(ev);
+  if(g_queue.size() > 512) g_queue.pop_front();  // correa
 }
 
-void apply_engine_cursor(){
-  if(!g_eng || !g_hwnd) return;
-  std::string c = g_eng->cursor();
+// ---- worker: procesa input y renderiza fuera del hilo de UI ----
+void worker_loop(){
+  while(g_running.load()){
+    InputEvent ev;
+    bool have = false;
+    {
+      std::lock_guard<std::mutex> lk(g_qm);
+      if(!g_queue.empty()){
+        ev = g_queue.front();
+        g_queue.pop_front();
+        have = true;
+      }
+    }
+    if(have){
+      try { g_eng->handle(ev); } catch(...){}
+      try { g_eng->render_if_dirty(); } catch(...){}
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+  }
+}
+
+void apply_cursor_from_name(const std::string& c){
   HCURSOR nc = LoadCursor(NULL, IDC_ARROW);
   if(c == "pointer") nc = LoadCursor(NULL, IDC_HAND);
   else if(c == "text") nc = LoadCursor(NULL, IDC_IBEAM);
   if(nc != g_cur){
     g_cur = nc;
-    SetClassLongPtr(g_hwnd, GCLP_HCURSOR, (LONG_PTR)nc);
-    SetCursor(nc);
+    if(g_hwnd){
+      SetClassLongPtr(g_hwnd, GCLP_HCURSOR, (LONG_PTR)nc);
+      SetCursor(nc);
+    }
   }
 }
 
@@ -130,28 +171,18 @@ void paint(HWND hwnd){
   RECT rc;
   GetClientRect(hwnd, &rc);
 
-  int w = 0, h = 0;
-  static std::vector<uint8_t> rgba;
-  if(g_eng && g_eng->copy_frame(rgba, w, h) && w > 0 && h > 0){
-    const size_t n = (size_t)w * (size_t)h;
-    g_bgra.resize(n * 4);
-    for(size_t i = 0; i < n; i++){
-      g_bgra[i * 4 + 0] = rgba[i * 4 + 2];  // B
-      g_bgra[i * 4 + 1] = rgba[i * 4 + 1];  // G
-      g_bgra[i * 4 + 2] = rgba[i * 4 + 0];  // R
-      g_bgra[i * 4 + 3] = 0;
-    }
+  if(g_have_frame && g_fw > 0 && g_fh > 0 && !g_bgra.empty()){
     BITMAPINFO bi{};
     bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth       = w;
-    bi.bmiHeader.biHeight      = -(LONG)h;   // top-down
+    bi.bmiHeader.biWidth       = g_fw;
+    bi.bmiHeader.biHeight      = -(LONG)g_fh;   // top-down
     bi.bmiHeader.biPlanes      = 1;
     bi.bmiHeader.biBitCount    = 32;
     bi.bmiHeader.biCompression = BI_RGB;
     SetStretchBltMode(dc, COLORONCOLOR);
     StretchDIBits(dc,
-                  0, 0, rc.right, rc.bottom,          // destino (cliente)
-                  0, 0, w, h,                          // origen (frame)
+                  0, 0, rc.right, rc.bottom,
+                  0, 0, g_fw, g_fh,
                   g_bgra.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
   } else {
     HBRUSH br = CreateSolidBrush(RGB(255, 255, 255));
@@ -168,87 +199,97 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
       return 0;
 
     case WM_ERASEBKGND:
-      return 1;  // el frame pinta todo: evita parpadeo
+      return 1;
 
     case WM_SIZE: {
-      if(g_eng){
-        InputEvent ev;
-        ev.type = InputEvent::Resize;
-        ev.w = (int)LOWORD(lp);
-        ev.h = (int)HIWORD(lp);
-        g_eng->handle(ev);
-      }
+      InputEvent ev;
+      ev.type = InputEvent::Resize;
+      ev.w = (int)LOWORD(lp);
+      ev.h = (int)HIWORD(lp);
+      enqueue(ev);                 // worker (no el hilo de mensajes) lo aplica
       return 0;
     }
 
     case WM_PAINT:
-      paint(hwnd);
+      paint(hwnd);                 // solo dibuja el caché local: nunca bloquea
       return 0;
 
     case WM_MOUSEMOVE: {
-      if(g_eng){
-        InputEvent ev;
-        ev.type = InputEvent::MouseMove;
-        ev.x = (float)(short)LOWORD(lp);
-        ev.y = (float)(short)HIWORD(lp);
-        g_eng->handle(ev);
-      }
-      apply_engine_cursor();
+      InputEvent ev;
+      ev.type = InputEvent::MouseMove;
+      ev.x = (float)(short)LOWORD(lp);
+      ev.y = (float)(short)HIWORD(lp);
+      enqueue(ev);
       return 0;
     }
 
     case WM_LBUTTONDOWN: case WM_LBUTTONUP:
     case WM_MBUTTONDOWN: case WM_MBUTTONUP:
     case WM_RBUTTONDOWN: case WM_RBUTTONUP: {
-      if(g_eng){
-        InputEvent ev;
-        ev.type = (msg == WM_LBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_RBUTTONDOWN)
-                    ? InputEvent::MouseDown : InputEvent::MouseUp;
-        ev.x = (float)(short)LOWORD(lp);
-        ev.y = (float)(short)HIWORD(lp);
-        ev.button = (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) ? 0 :
-                    (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP) ? 1 : 2;
-        g_eng->handle(ev);
-      }
+      InputEvent ev;
+      ev.type = (msg == WM_LBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_RBUTTONDOWN)
+                  ? InputEvent::MouseDown : InputEvent::MouseUp;
+      ev.x = (float)(short)LOWORD(lp);
+      ev.y = (float)(short)HIWORD(lp);
+      ev.button = (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) ? 0 :
+                  (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP) ? 1 : 2;
+      enqueue(ev);
       return 0;
     }
 
     case WM_MOUSEWHEEL: {
-      if(g_eng){
-        POINT pt;
-        pt.x = (short)LOWORD(lp);
-        pt.y = (short)HIWORD(lp);
-        ScreenToClient(hwnd, &pt);
-        InputEvent ev;
-        ev.type = InputEvent::Wheel;
-        ev.x = (float)pt.x;
-        ev.y = (float)pt.y;
-        // WHEEL_DELTA>0 al girar hacia arriba → dy>0 sube (scroll natural)
-        ev.dy = (float)(short)GET_WHEEL_DELTA_WPARAM(wp);
-        g_eng->handle(ev);
-      }
+      POINT pt;
+      pt.x = (short)LOWORD(lp);
+      pt.y = (short)HIWORD(lp);
+      ScreenToClient(hwnd, &pt);
+      InputEvent ev;
+      ev.type = InputEvent::Wheel;
+      ev.x = (float)pt.x;
+      ev.y = (float)pt.y;
+      ev.dy = (float)(short)GET_WHEEL_DELTA_WPARAM(wp);  // >0 al subir: natural
+      enqueue(ev);
       return 0;
     }
 
     case WM_KEYDOWN:
-    case WM_SYSKEYDOWN:
-      send_key(true, wp);
-      if(msg == WM_SYSKEYDOWN) return DefWindowProc(hwnd, msg, wp, lp); // Alt+F4 etc.
+    case WM_SYSKEYDOWN: {
+      std::string k = key_name(wp);
+      if(!k.empty()){
+        bool ctrl, shift, alt;
+        cur_mods(ctrl, shift, alt);
+        InputEvent ev;
+        ev.type = InputEvent::KeyDown;
+        ev.key = k;
+        ev.ctrl = ctrl; ev.shift = shift; ev.alt = alt;
+        enqueue(ev);
+      }
+      if(msg == WM_SYSKEYDOWN) return DefWindowProc(hwnd, msg, wp, lp);
       return 0;
+    }
 
     case WM_KEYUP:
-    case WM_SYSKEYUP:
-      send_key(false, wp);
+    case WM_SYSKEYUP: {
+      std::string k = key_name(wp);
+      if(!k.empty()){
+        bool ctrl, shift, alt;
+        cur_mods(ctrl, shift, alt);
+        InputEvent ev;
+        ev.type = InputEvent::KeyUp;
+        ev.key = k;
+        ev.ctrl = ctrl; ev.shift = shift; ev.alt = alt;
+        enqueue(ev);
+      }
       if(msg == WM_SYSKEYUP) return DefWindowProc(hwnd, msg, wp, lp);
       return 0;
+    }
 
     case WM_CHAR: {
       wchar_t wc = (wchar_t)wp;
-      if(g_eng && wc >= 32 && wc != 127){   // solo imprimibles (texto del omnibox)
+      if(wc >= 32 && wc != 127){
         InputEvent ev;
         ev.type = InputEvent::Text;
         ev.text = utf16_to_utf8(&wc, 1);
-        g_eng->handle(ev);
+        enqueue(ev);
       }
       return 0;
     }
@@ -285,14 +326,18 @@ int run_window(BrowserEngine& engine, const std::string& start_url){
                            NULL, NULL, GetModuleHandleW(NULL), NULL);
   if(!g_hwnd) return 1;
 
+  // primera carga síncrona (la ventana aún no existe): frame listo al mostrar
   engine.resize(kStartW, kStartH);
   engine.load(start_url.empty() ? "about:start" : start_url);
   engine.render_if_dirty();
 
+  g_running = true;
+  std::thread(worker_loop).detach();
+
   ShowWindow(g_hwnd, SW_SHOW);
   UpdateWindow(g_hwnd);
 
-  uint64_t painted = 0;
+  uint64_t ver = 0;
   bool running = true;
   while(running){
     MSG msg;
@@ -303,22 +348,32 @@ int run_window(BrowserEngine& engine, const std::string& start_url){
     }
     if(!running) break;
 
-    engine.render_if_dirty();
-    uint64_t v = engine.frame_version();
-    if(v != painted){
-      painted = v;
+    // recoger frame NUEVO si el motor no está ocupado (nunca espera)
+    if(engine.copy_frame_nowait(g_rgba, g_fw, g_fh, ver, &g_cursor_name)){
+      const size_t n = (size_t)g_fw * (size_t)g_fh;
+      g_bgra.resize(n * 4);
+      for(size_t i = 0; i < n; i++){
+        g_bgra[i * 4 + 0] = g_rgba[i * 4 + 2];
+        g_bgra[i * 4 + 1] = g_rgba[i * 4 + 1];
+        g_bgra[i * 4 + 2] = g_rgba[i * 4 + 0];
+        g_bgra[i * 4 + 3] = 0;
+      }
+      g_have_frame = true;
+      apply_cursor_from_name(g_cursor_name);
       InvalidateRect(g_hwnd, NULL, FALSE);
     }
-    // 8 ms de espera: repinta rápido sin quemar CPU
+
     MsgWaitForMultipleObjects(0, NULL, FALSE, 8, QS_ALLINPUT);
   }
-  g_eng = nullptr;
-  g_hwnd = nullptr;
+
+  // el worker puede estar en un fetch: se le deja terminar (engine en heap
+  // no se libera) mientras ExitProcess lo mata al cerrar el proceso.
+  g_running = false;
   return 0;
 }
 
 } // namespace jp
 
-#else // no Windows: unidad vacía (la ventana nativa solo existe en Win32)
+#else // no Windows: unidad vacía
 namespace jp { int window_win32_unused = 0; }
 #endif

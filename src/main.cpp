@@ -52,7 +52,14 @@ int main(int argc, char** argv){
     }
   }
 
+#ifdef _WIN32
+  // Heap intencional (sin free): al cerrar la ventana el worker puede estar
+  // en mitad de un fetch; liberar aquí sería use-after-free. ExitProcess lo
+  // reclama al terminar el proceso.
+  BrowserEngine& engine = *new BrowserEngine();
+#else
   BrowserEngine engine;
+#endif
 
   if(health){
     engine.render_if_dirty();
