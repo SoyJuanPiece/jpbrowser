@@ -47,6 +47,7 @@ bool g_have_frame = false;
 HCURSOR g_cur = nullptr;
 std::string g_cursor_name = "default";
 std::string g_last_title;
+bool g_probe = false;   // JPB_PROBE: título diagnóstico para CI
 
 constexpr int kStartW = 1280;
 constexpr int kStartH = 900;
@@ -307,6 +308,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
 
 int run_window(BrowserEngine& engine, const std::string& start_url){
   g_eng = &engine;
+  {
+    wchar_t dummy[8];
+    g_probe = GetEnvironmentVariableW(L"JPB_PROBE", dummy, 8) > 0;
+  }
 
   WNDCLASSW wc{};
   wc.lpfnWndProc   = wnd_proc;
@@ -351,7 +356,21 @@ int run_window(BrowserEngine& engine, const std::string& start_url){
     if(!running) break;
 
     // título de la ventana = pestaña activa (sin bloquear)
-    {
+    if(g_probe){
+      static bool probed = false;
+      if(!probed){
+        probed = true;
+        std::string t1;
+        bool got = engine.page_title_nowait(t1);
+        wchar_t pre[256]; pre[0] = 0;
+        int glen = GetWindowTextW(g_hwnd, pre, 256);
+        int wn = MultiByteToWideChar(CP_UTF8, 0, t1.c_str(), -1, NULL, 0);
+        wchar_t msg[256];
+        swprintf(msg, 256, L"probe got=%d tlen=%d wn=%d gt=%d",
+                 got ? 1 : 0, (int)t1.size(), wn, glen);
+        SetWindowTextW(g_hwnd, msg);
+      }
+    } else {
       std::string title;
       if(engine.page_title_nowait(title) && title != g_last_title){
         g_last_title = title;
