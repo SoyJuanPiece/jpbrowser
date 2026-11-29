@@ -54,15 +54,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           function Step($m){ Write-Host "::notice::smoke: $m" }
           try {
-            Step "abriendo jpbrowser.exe (probe)"
-            $env:JPB_PROBE = '1'
+            Step "abriendo jpbrowser.exe"
             $p = Start-Process .\jpbrowser.exe -PassThru
-            Remove-Item Env:JPB_PROBE -ErrorAction SilentlyContinue
-            $np = Start-Process notepad.exe -PassThru
-            Start-Sleep -Seconds 2
-            $np.Refresh()
-            Step "control notepad titulo='$($np.MainWindowTitle)'"
-            Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
             for ($i = 0; $i -lt 30 -and $p.MainWindowHandle -eq 0; $i++) {
               Start-Sleep -Milliseconds 500; $p.Refresh()
             }
@@ -72,13 +65,47 @@ jobs:
             Add-Type -AssemblyName System.Drawing
             Add-Type -Path (Join-Path $env:GITHUB_WORKSPACE 'installer/win_smoke_helpers.cs')
             Step "helpers cargados"
-            Add-Type 'using System;using System.Runtime.InteropServices; public class JpF { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); }'
-            [JpF]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+            # la página de inicio debe ser oscura (fondo del viewport)
+            try {
+              $rc0 = New-Object JpW+R
+              [JpW]::GetClientRect($p.MainWindowHandle, [ref]$rc0) | Out-Null
+              $pt0 = New-Object JpW+P; $pt0.X = 640; $pt0.Y = 400
+              [JpW]::ClientToScreen($p.MainWindowHandle, [ref]$pt0) | Out-Null
+              $bmp0 = New-Object System.Drawing.Bitmap 1,1
+              $g0 = [System.Drawing.Graphics]::FromImage($bmp0)
+              $g0.CopyFromScreen($pt0.X, $pt0.Y, 0, 0, (New-Object System.Drawing.Size(1,1)))
+              $c0 = $bmp0.GetPixel(0,0)
+              $g0.Dispose(); $bmp0.Dispose()
+              $lum0 = 0.299*$c0.R + 0.587*$c0.G + 0.114*$c0.B
+              Step "pixel inicio rgb($($c0.R),$($c0.G),$($c0.B)) lum=$([math]::Round($lum0,1))"
+              if ($lum0 -gt 90) { throw "pagina de inicio NO oscura: rgb($($c0.R),$($c0.G),$($c0.B))" }
+            } catch {
+              if ($_.Exception.Message -like "*NO oscura*") { throw }
+              Write-Host "::notice::no se pudo medir pixel de inicio: $($_.Exception.Message)"
+            }
+            # click en el omnibox + texto + Enter vía PostMessage (sin foco)
+            $h = $p.MainWindowHandle
+            function Pxl($hx, $px, $py) {
+              $rc = New-Object JpW+R
+              [JpW]::GetClientRect($hx, [ref]$rc) | Out-Null
+              $pt = New-Object JpW+P; $pt.X = $px; $pt.Y = $py
+              [JpW]::ClientToScreen($hx, [ref]$pt) | Out-Null
+              $b = New-Object System.Drawing.Bitmap 1,1
+              $g = [System.Drawing.Graphics]::FromImage($b)
+              $g.CopyFromScreen($pt.X, $pt.Y, 0, 0, (New-Object System.Drawing.Size(1,1)))
+              $c = $b.GetPixel(0,0); $g.Dispose(); $b.Dispose()
+              return 0.299*$c.R + 0.587*$c.G + 0.114*$c.B
+            }
+            [JpW]::PostClick($h, 400, 55)
             Start-Sleep -Milliseconds 300
-            Add-Type -AssemblyName System.Windows.Forms
-            [System.Windows.Forms.SendKeys]::SendWait("^l")
-            Start-Sleep -Milliseconds 200
-            [System.Windows.Forms.SendKeys]::SendWait("https://example.com{ENTER}")
+            Step "caret tras click lum(126,55)=$([math]::Round((Pxl $h 126 55),1)) lum(133,55)=$([math]::Round((Pxl $h 133 55),1))"
+            foreach ($ch in "https://example.com".ToCharArray()) {
+              [JpW]::PostChar($h, [int]$ch)
+              Start-Sleep -Milliseconds 15
+            }
+            Start-Sleep -Milliseconds 300
+            Step "texto lum(133,55)=$([math]::Round((Pxl $h 133 55),1)) lum(150,55)=$([math]::Round((Pxl $h 150 55),1))"
+            [JpW]::PostKey($h, 0x0D)   # Enter
             Step "enter enviado; esperando fetch 8s"
             Start-Sleep -Seconds 8
             $p.Refresh()
@@ -88,9 +115,27 @@ jobs:
             $allw = [JpW]::Dump($p.Id)
             Step "ventanas: $allw"
             $vt = [JpW]::TitleByClass($p.Id, 'JPBrowserWindow')
-            Step "titulo de la ventana JPBrowserWindow: '$vt'"
-            if ($vt -notlike "*JPBrowser*" -and $vt -notlike "probe*") {
+            Step "titulo tras Enter: '$vt'"
+            if ($vt -notlike "*JPBrowser*") {
               throw "titulo de ventana invalido: '$vt'"
+            }
+            # el contenido debe cambiar de oscuro (inicio) a claro (página cargada)
+            try {
+              $rc2 = New-Object JpW+R
+              [JpW]::GetClientRect($p.MainWindowHandle, [ref]$rc2) | Out-Null
+              $pt2 = New-Object JpW+P; $pt2.X = 640; $pt2.Y = 400
+              [JpW]::ClientToScreen($p.MainWindowHandle, [ref]$pt2) | Out-Null
+              $bmp2 = New-Object System.Drawing.Bitmap 1,1
+              $g2 = [System.Drawing.Graphics]::FromImage($bmp2)
+              $g2.CopyFromScreen($pt2.X, $pt2.Y, 0, 0, (New-Object System.Drawing.Size(1,1)))
+              $c2 = $bmp2.GetPixel(0,0)
+              $g2.Dispose(); $bmp2.Dispose()
+              $lum2 = 0.299*$c2.R + 0.587*$c2.G + 0.114*$c2.B
+              Step "pixel tras Enter rgb($($c2.R),$($c2.G),$($c2.B)) lum=$([math]::Round($lum2,1))"
+              if ($lum2 -lt 90) { throw "Enter no navego: el contenido sigue oscuro (inicio)" }
+            } catch {
+              if ($_.Exception.Message -like "*no navego*") { throw }
+              Write-Host "::notice::no se pudo medir pixel tras Enter: $($_.Exception.Message)"
             }
             try {
               $rc = New-Object JpW+R

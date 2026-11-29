@@ -96,6 +96,9 @@ private:
 
   Tab* tab();
   const Tab* tab() const;
+  // Igual que load(), pero asume que mu ya está tomado (apply_input).
+  // Evita el deadlock de std::mutex cuando se navega desde un evento.
+  void load_locked(const std::string& url);
   void draw_chrome_status();
   void draw_chrome();
   void draw_content();

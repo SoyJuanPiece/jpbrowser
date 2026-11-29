@@ -6,6 +6,7 @@
 #include "paint.hpp"
 #include "image.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -77,34 +78,35 @@ static const char* START_PAGE = R"HTML(<!DOCTYPE html>
 * { box-sizing: border-box; }
 body {
   margin: 0; padding: 0;
-  background: linear-gradient(160deg, #1a1d24 0%, #22262e 60%, #1c2028 100%);
-  color: #e8eaed;
+  background-color: #14161b;
+  color: #e6e9ef;
   font-family: "DejaVu Sans", Arial, sans-serif;
-  min-height: 100vh;
 }
-.hero { text-align: center; padding-top: 72px; padding-bottom: 28px; }
-.logo { font-size: 54px; font-weight: bold; letter-spacing: 1px; }
+.hero { text-align: center; padding-top: 76px; padding-bottom: 10px; }
+.logo { font-size: 52px; font-weight: bold; letter-spacing: 1px; color: #e6e9ef; }
 .logo .b { color: #8ab4f8; }
-.tag { color: #9aa0a6; font-size: 16px; margin-top: 8px; }
-.search {
-  max-width: 560px; margin: 26px auto 0; padding: 40px 24px 0;
-}
+.tag { color: #9aa0a6; font-size: 15px; margin-top: 10px; }
+.search { max-width: 560px; margin: 30px auto 0; padding: 0 24px; }
 .search-box {
-  background: #2f333b; border: 1px solid #3c4043; border-radius: 24px;
-  padding: 13px 22px; color: #e8eaed; font-size: 15px;
+  background-color: #1c2028; border: 1px solid #2c333f; border-radius: 10px;
+  padding: 14px 20px; color: #9aa0a6; font-size: 15px; text-align: center;
 }
+.sect { max-width: 780px; margin: 34px auto 0; padding: 0 24px; font-size: 14px; color: #9aa0a6; font-weight: normal; }
 .cards {
-  max-width: 760px; margin: 34px auto 60px; padding: 0 24px;
-  display: flex; flex-wrap: wrap; gap: 14px; justify-content: center;
+  max-width: 780px; margin: 14px auto 46px; padding: 0 24px;
+  display: flex; flex-wrap: wrap; gap: 12px; justify-content: center;
 }
 .card {
-  background: #2a2e36; border: 1px solid #3c4043; border-radius: 12px;
-  padding: 16px 22px; width: 168px; text-align: center;
+  background-color: #1c2028; border: 1px solid #2c333f; border-radius: 10px;
+  padding: 16px 8px 14px; width: 110px; text-align: center;
 }
-.card a { color: #8ab4f8; text-decoration: none; font-size: 14px; }
-.card .ico { font-size: 26px; margin-bottom: 6px; }
-.note { text-align:center; color:#767c85; font-size:12px; padding-bottom: 40px; }
-h2.sect { max-width: 760px; margin: 10px auto 0; padding: 0 24px; font-size: 15px; color:#9aa0a6; font-weight: normal; }
+.ico {
+  width: 36px; height: 36px; line-height: 36px; border-radius: 50%;
+  background-color: #2b3546; color: #8ab4f8; font-weight: bold; font-size: 15px;
+  margin: 0 auto 8px;
+}
+.card a { color: #8ab4f8; text-decoration: none; font-size: 13px; }
+.note { text-align: center; color: #767c85; font-size: 12px; padding-bottom: 40px; }
 </style>
 </head>
 <body>
@@ -115,14 +117,14 @@ h2.sect { max-width: 760px; margin: 10px auto 0; padding: 0 24px; font-size: 15p
 <div class="search"><div class="search-box">Escribe una dirección o búsqueda en la barra superior…</div></div>
 <h2 class="sect">Sitios de prueba</h2>
 <div class="cards">
-  <div class="card"><div class="ico">🐙</div><a href="https://github.com">GitHub</a></div>
-  <div class="card"><div class="ico">🌐</div><a href="https://example.com">Example.com</a></div>
-  <div class="card"><div class="ico">📰</div><a href="https://news.ycombinator.com">Hacker News</a></div>
-  <div class="card"><div class="ico">📄</div><a href="https://developer.mozilla.org">MDN</a></div>
-  <div class="card"><div class="ico">🧪</div><a href="about:test">Página de prueba</a></div>
-  <div class="card"><div class="ico">💾</div><a href="about:blank">about:blank</a></div>
+  <div class="card"><div class="ico">G</div><a href="https://github.com">GitHub</a></div>
+  <div class="card"><div class="ico">E</div><a href="https://example.com">Example</a></div>
+  <div class="card"><div class="ico">H</div><a href="https://news.ycombinator.com">Hacker</a></div>
+  <div class="card"><div class="ico">M</div><a href="https://developer.mozilla.org">MDN</a></div>
+  <div class="card"><div class="ico">P</div><a href="about:test">Prueba</a></div>
+  <div class="card"><div class="ico">B</div><a href="about:blank">Blanco</a></div>
 </div>
-<div class="note">motor propio: HTML·CSS·layout·fuentes·imágenes·red — todo desde cero</div>
+<div class="note">motor propio: HTML · CSS · layout · fuentes · imágenes · red — todo desde cero</div>
 </body>
 </html>)HTML";
 
@@ -149,7 +151,7 @@ ul { line-height: 1.8; }
 <h1>Prueba del motor JPBrowser</h1>
 <p>Esta página fue <b>parseada, compuesta y rasterizada</b> por nuestro propio motor:
 tokenizer HTML, parser CSS, cascada de estilos, layout de bloques e inline, y render con fuentes TrueType.</p>
-<div class="box">✅ <b>Cascada y especificidad</b>: esta caja usa <code>background</code>, <code>border</code> y <code>border-radius</code>.</div>
+<div class="box"><b>Cascada y especificidad</b>: esta caja usa <code>background</code>, <code>border</code> y <code>border-radius</code>.</div>
 <h2>Layout flex</h2>
 <div class="row">
   <div class="item">Item 1<br><span class="red">flex: 1</span></div>
@@ -209,10 +211,15 @@ void BrowserEngine::navigate(Tab& t, const std::string& raw_url, bool push_histo
   if(starts_with(url, "about:test")){
     t.url = "about:test";
     t.title = "Prueba";
+    t.error.clear();
     t.doc = parse_html(TEST_PAGE, t.url);
+    t.sheet = Stylesheet{};  // no arrastrar CSS de la página anterior
     fetch_stylesheets(t);
     layout_tab(t);
     if(push_history){
+      // igual que about:start: descartar el forward history al navegar
+      if(t.hist_idx >= 0 && t.hist_idx < (int)t.history.size()-1)
+        t.history.resize(t.hist_idx+1);
       t.history.push_back(t.url);
       t.hist_idx = (int)t.history.size()-1;
     }
@@ -244,11 +251,20 @@ void BrowserEngine::navigate(Tab& t, const std::string& raw_url, bool push_histo
       return;
     }
     t.url = url;
+    t.error.clear();
     t.doc = parse_html(html, t.url);
     t.title = t.doc->title;
+    // sin esto quedaban reglas CSS de la página anterior (p. ej. el color
+    // del body del inicio se filtraba a cualquier file:// siguiente)
+    t.sheet = Stylesheet{};
     fetch_stylesheets(t);
     layout_tab(t);
-    if(push_history){ t.history.push_back(t.url); t.hist_idx=(int)t.history.size()-1; }
+    if(push_history){
+      if(t.hist_idx >= 0 && t.hist_idx < (int)t.history.size()-1)
+        t.history.resize(t.hist_idx+1);
+      t.history.push_back(t.url);
+      t.hist_idx = (int)t.history.size()-1;
+    }
     dirty = true;
     return;
   }
@@ -273,7 +289,8 @@ void BrowserEngine::navigate(Tab& t, const std::string& raw_url, bool push_histo
 
     if(resp.status >= 400 || !resp.ok()){
       if(resp.status == 0){
-        t.error = "Error de red al conectar con " + Url::parse(url)->host;
+        // sin respuesta: que lo trate el catch (deja página de error + título)
+        throw std::runtime_error("Error de red al conectar con " + Url::parse(url)->host);
       } else {
         // página de error propia
         std::string err_html =
@@ -284,6 +301,7 @@ void BrowserEngine::navigate(Tab& t, const std::string& raw_url, bool push_histo
           "<p>No se pudo cargar <code>" + html_escape(final_url) + "</code></p>"
           "<p><a href=\"about:start\">Volver al inicio</a></p></body></html>";
         t.doc = parse_html(err_html, final_url);
+        t.title = t.doc->title;
         t.sheet = Stylesheet{};
         layout_tab(t);
         t.loading = false;
@@ -319,6 +337,7 @@ void BrowserEngine::navigate(Tab& t, const std::string& raw_url, bool push_histo
       "<p>" + html_escape(e.what()) + "</p>"
       "<p><a href=\"about:start\">Volver al inicio</a></p></body></html>";
     t.doc = parse_html(err_html, t.url);
+    t.title = t.doc->title;
     t.sheet = Stylesheet{};
     layout_tab(t);
     dirty = true;
@@ -338,7 +357,12 @@ void BrowserEngine::resize(int w, int h){
 
 void BrowserEngine::load(const std::string& url){
   std::lock_guard lk(mu);
+  load_locked(url);
+}
+
+void BrowserEngine::load_locked(const std::string& url){
   Tab* t = tab();
+  if(!t) return;
   navigate(*t, url, true);
 }
 
@@ -593,33 +617,33 @@ void BrowserEngine::draw_chrome(){
   frame.fill_rect(0, tb_y, W, (int)toolbar_h, BG_TOOLBAR);
 
   // botones: atrás, adelante, recargar
-  auto draw_arrow = [&](int cx, int cy, bool left, Color col){
-    // triángulo simple con líneas
-    for(int i=0;i<7;i++){
-      int y = cy - 6 + i;
-      int half = i < 4 ? i+1 : 7-i;
-      int x0 = left ? cx - half + 1 : cx - half;
-      frame.fill_rect(x0, y, half, 1, col);
+  // chevron de 2px (más legible que el triángulo relleno anterior)
+  auto draw_chevron = [&](int cx, int cy, bool left, Color col){
+    for(int i=0;i<6;i++){
+      int x = left ? cx + 2 - i : cx - 4 + i;
+      frame.fill_rect(x, cy - 6 + i, 2, 2, col);
+      frame.fill_rect(x, cy + 5 - i, 2, 2, col);
     }
-    frame.fill_rect(left? cx : cx-6, cy, 8, 2, col);
   };
   auto draw_reload = [&](int cx, int cy, Color col){
-    // arco aproximado: círculo con hueco + punta
-    for(int a=-60; a<220; a++){
-      double r = 7;
-      double rad = a * 3.14159265 / 180;
-      int x = cx + (int)(cos(rad)*r);
-      int y = cy + (int)(sin(rad)*r);
-      frame.fill_rect(x, y, 1, 1, col);
+    // arco de 2px con hueco arriba-derecha y punta de flecha
+    for(int a=-40; a<230; a++){
+      double rad = a * 3.14159265 / 180.0;
+      int x = cx + (int)std::lround(cos(rad) * 7.0);
+      int y = cy + (int)std::lround(sin(rad) * 7.0);
+      frame.fill_rect(x, y, 2, 2, col);
     }
-    frame.fill_rect(cx+5, cy-9, 4, 3, col);
+    frame.fill_rect(cx + 4, cy - 10, 6, 2, col);
+    frame.fill_rect(cx + 8, cy - 8, 2, 5, col);
   };
+  auto draw_back = [&](int cx, int cy, Color col){ draw_chevron(cx, cy, true, col); };
+  auto draw_fwd  = [&](int cx, int cy, Color col){ draw_chevron(cx, cy, false, col); };
 
   bool can_back = tab() && tab()->hist_idx > 0;
   bool can_fwd = tab() && tab()->hist_idx >= 0 && tab()->hist_idx < (int)tab()->history.size()-1;
 
-  draw_arrow(22, tb_y + (int)toolbar_h/2, true, can_back ? FG_PRIMARY : FG_SECOND);
-  draw_arrow(56, tb_y + (int)toolbar_h/2, false, can_fwd ? FG_PRIMARY : FG_SECOND);
+  draw_back(22, tb_y + (int)toolbar_h/2, can_back ? FG_PRIMARY : FG_SECOND);
+  draw_fwd(56, tb_y + (int)toolbar_h/2, can_fwd ? FG_PRIMARY : FG_SECOND);
   draw_reload(92, tb_y + (int)toolbar_h/2, FG_SECOND);
   ui_rects.push_back({8, tb_y, 28, (int)toolbar_h, 4000});  // back
   ui_rects.push_back({42, tb_y, 28, (int)toolbar_h, 4001}); // fwd
@@ -883,7 +907,8 @@ void BrowserEngine::apply_input(const InputEvent& ev){
           if(!href.empty()){
             std::string abs = resolve(t->url, href);
             omnibox_focused = false;
-            load(abs);
+            // ya tenemos mu: llamar a load() volvería a bloquear el mutex
+            navigate(*t, abs, true);
             return;
           }
         }
@@ -980,11 +1005,20 @@ void BrowserEngine::apply_input(const InputEvent& ev){
           omnibox_focused = false;
           if(!v.empty()){
             // ¿es búsqueda o URL?
-            bool looks_url = v.find(' ')==std::string::npos &&
-              (v.find('.')!=std::string::npos || starts_with(v,"http") || v=="localhost" ||
-               starts_with(v,"about:") || starts_with(v,"file:"));
-            if(looks_url) load(v);
-            else load("https://duckduckgo.com/html/?q=" + v); // búsqueda por defecto
+            // con punto y alguna letra (excluye "3.14"), o esquemas conocidos
+            bool dotted_host = v.find(' ')==std::string::npos && v.find('.')!=std::string::npos;
+            if(dotted_host){
+              bool has_alpha = false;
+              for(char c : v) if(std::isalpha((unsigned char)c)){ has_alpha = true; break; }
+              dotted_host = has_alpha;
+            }
+            bool looks_url = dotted_host || starts_with(v,"http") ||
+              v=="localhost" || starts_with(v,"localhost:") ||
+              starts_with(v,"about:") || starts_with(v,"file:");
+            if(looks_url) load_locked(v);
+            else if(v.find(' ') == std::string::npos && !v.empty())
+              load_locked("https://" + v + ".com");  // "youtube" → youtube.com
+            else load_locked("https://duckduckgo.com/html/?q=" + v); // frase → búsqueda
           }
           dirty = true;
           return;

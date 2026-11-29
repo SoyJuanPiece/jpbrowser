@@ -51,10 +51,14 @@ struct PaintCtx {
       }
       if(paint_bg && (b->kind==LayoutBox::Block || b->kind==LayoutBox::Atomic ||
                       b->kind==LayoutBox::Anonymous)){
-        float radius = 0;
-        if(st->border_radius[0].px > 0) radius = st->border_radius[0].px;
         int ix = (int)std::floor(sx), iy = (int)std::floor(sy);
         int iw = (int)std::ceil(b->w), ih = (int)std::ceil(b->h);
+        // border-radius en % (50% = círculo): antes solo se leía .px y se perdía
+        float radius = 0;
+        const Length& br0 = st->border_radius[0];
+        if(br0.is_percent) radius = std::min(iw, ih) * br0.percent / 100.f;
+        else if(br0.px > 0) radius = br0.px;
+        radius = std::min(radius, std::min(iw, ih) * 0.5f);
         if(radius > 0.5f)
           c->fill_round_rect(ix, iy, iw, ih, radius, bg);
         else
@@ -281,9 +285,26 @@ void paint_document(Canvas& c, LayoutResult& lr, const PaintOptions& opts){
   ctx.c = &c;
   ctx.opts = &opts;
   c.reset_clip();
-  // fondo blanco por defecto si el body no pinta nada
+  // fondo del viewport: propagación del root (como Chrome) — si html/body
+  // tiene background, cubre TODO el frame; si no, blanco por defecto
+  Color viewport_bg{255,255,255,255};
+  const Style* bgst = nullptr;
+  if(lr.root->style && lr.root->style->background_color.a > 0){
+    bgst = lr.root->style;
+  } else {
+    // el fondo de <body> se propaga al viewport (no el del primer hijo, que
+    // suele ser <head>): sin esto quedaba una banda blanca bajo el contenido.
+    for(auto& ch : lr.root->children){
+      if(ch && ch->el && ch->el->tag == "body" && ch->style &&
+         ch->style->background_color.a > 0){
+        bgst = ch->style;
+        break;
+      }
+    }
+  }
+  if(bgst) viewport_bg = bgst->background_color;
   c.fill_rect((int)opts.clip_x, (int)opts.clip_y, (int)opts.viewport_w, (int)opts.viewport_h,
-              Color{255,255,255,255});
+              viewport_bg);
   ctx.paint_box(lr.root.get());
 }
 

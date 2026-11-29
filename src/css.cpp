@@ -346,6 +346,14 @@ std::string read_block_raw(CssLexer& lx){
 static bool parse_simple_selector(CssLexer& lx, SimpleSelector& out){
   bool any = false;
   for(;;){
+    // Un compuesto termina en espacio o combinador. next()/peek() saltan
+    // espacios, así que hay que mirar el carácter crudo antes de consumir:
+    // sin esto, ".card a" se leía como un solo compuesto (clase card + tipo a).
+    if(lx.eof()) break;
+    char raw = lx.cur();
+    if(is_ascii_space(raw) || raw=='>' || raw=='+' || raw=='~' ||
+       raw==',' || raw=='{' || raw=='}' || raw=='(') break;
+    if(raw=='/' && lx.at(1)=='*') break;
     auto t = lx.peek();
     if(t.type == CT::Ident){
       auto tok = lx.next();
@@ -425,21 +433,18 @@ static bool parse_selector_text(const std::string& text, Selector& out){
   CssLexer lx(text);
   Combinator pending = Combinator::None;
   for(;;){
+    // El espacio ES el combinador descendiente; hay que anotarlo antes de
+    // que skip_ws_and_comments() se lo coma.
+    bool had_space = false;
+    if(!lx.eof() && is_ascii_space(lx.cur())) had_space = true;
     lx.skip_ws_and_comments();
     if(lx.eof()) break;
+    if(had_space && pending == Combinator::None) pending = Combinator::Descendant;
     // combinadores
     char c = lx.cur();
     if(c=='>'){ lx.next(); pending = Combinator::Child; continue; }
     if(c=='+'){ lx.next(); pending = Combinator::AdjacentSibling; continue; }
     if(c=='~'){ lx.next(); pending = Combinator::GeneralSibling; continue; }
-    if(is_ascii_space(c)){
-      lx.skip_ws_and_comments();
-      if(lx.eof()) break;
-      char c2 = lx.cur();
-      if(c2=='>'||c2=='+'||c2=='~'){ continue; }
-      pending = Combinator::Descendant;
-      continue;
-    }
     CompoundSelector comp;
     comp.combinator = pending;
     pending = Combinator::None;
@@ -1288,7 +1293,9 @@ Style compute_style(const ComputedInput& in, ElementRef* self_ptr){
     st.font_weight = 400;
     st.line_height_normal = true;
     st.color = Color{0,0,0,255};
-    st.background_color = Color{255,255,255,255};
+    // transparente: el blanco por defecto lo pinta el viewport. Si el root
+    // fuera blanco opaco, nunca se propagaría el fondo de <body>.
+    st.background_color = Color{0,0,0,0};
   }
 
   // 3. recolectar reglas matching

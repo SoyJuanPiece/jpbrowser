@@ -147,8 +147,13 @@ void worker_loop(){
       }
     }
     if(have){
-      try { g_eng->handle(ev); } catch(...){}
-      try { g_eng->render_if_dirty(); } catch(...){}
+      // no tragarse los errores en silencio: un fallo aquí dejaba la UI muda
+      try { g_eng->handle(ev); }
+      catch(const std::exception& e){ OutputDebugStringA((std::string("JPBrowser input: ") + e.what() + "\n").c_str()); }
+      catch(...){ OutputDebugStringA("JPBrowser input: excepción desconocida\n"); }
+      try { g_eng->render_if_dirty(); }
+      catch(const std::exception& e){ OutputDebugStringA((std::string("JPBrowser render: ") + e.what() + "\n").c_str()); }
+      catch(...){ OutputDebugStringA("JPBrowser render: excepción desconocida\n"); }
     } else {
       std::this_thread::sleep_for(std::chrono::milliseconds(3));
     }

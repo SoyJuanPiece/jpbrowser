@@ -644,6 +644,22 @@ struct LayoutCtx {
       if(maxw < 1e8f) w = std::min(w, maxw);
     }
     b->w = std::max(0.f, w);
+
+    // margin: auto — centra el bloque dentro del contenedor (como un navegador).
+    // Antes se ignoraba: resolve() devolvía 0 y todo quedaba pegado a la izquierda.
+    if(!st->is_flex_item && (st->margin[3].is_auto || st->margin[1].is_auto)){
+      float free_w = std::max(0.f, avail_w - b->w);
+      if(st->margin[3].is_auto && st->margin[1].is_auto){
+        b->margin_left = free_w * 0.5f;
+        b->margin_right = free_w * 0.5f;
+      } else if(st->margin[3].is_auto){
+        b->margin_left = free_w;
+        b->margin_right = 0.f;
+      } else {
+        b->margin_right = free_w;
+        b->margin_left = 0.f;
+      }
+    }
   }
 
   float em_of(const Style* st){ return st ? st->font_size : 16.f; }
@@ -857,8 +873,12 @@ void LayoutCtx::layout_inline_container(LayoutBox* container, float x, float y, 
     cur = Line{};
   };
 
-  for(size_t i=0;i<items.size();i++){
-    InlineItem& it = items[i];
+  // los trozos de palabra larga se añaden a `items` (las líneas los referencian
+  // por índice) pero NO deben re-layoutearse: por eso el tope fijo. Además se
+  // copia el item: push_back puede reallocar y dejar colgada la referencia.
+  const size_t base_items = items.size();
+  for(size_t i=0;i<base_items;i++){
+    InlineItem it = items[i];
     if(it.type == InlineItem::Text && it.hard_break){
       flush_line();
       continue;
@@ -890,7 +910,7 @@ void LayoutCtx::layout_inline_container(LayoutBox* container, float x, float y, 
       if(!cur.empty) flush_line();
       // dividir por codepoints
       size_t pos = 0;
-      std::string& s = it.text;
+      std::string s = it.text;
       while(pos < s.size()){
         // tomar codepoints hasta caber
         size_t take = pos;
@@ -1550,6 +1570,11 @@ LayoutResult layout_document(Document* doc, const Stylesheet& sheet,
 
   ElementRefStore refs;
   sc.refs = &refs;
+  // Vive durante TODO layout_document: los ElementRef guardan punteros a estos
+  // vectores (siblings) y compute_style los usa después de construir las refs.
+  // Antes era local del bloque y quedaba destruido → use-after-free con
+  // selectores como :last-child (crash real cargando github.com).
+  std::deque<std::vector<ElementRef>> sib_storage;
 
   // construir refs enlazados (BFS por niveles con vectores estables)
   {
@@ -1574,7 +1599,6 @@ LayoutResult layout_document(Document* doc, const Stylesheet& sheet,
     // segunda pasada: enlazar siblings — necesitamos vectors estables por padre.
     // Reconstruimos: para cada elemento, sus hijos elementales deben compartir un vector.
     // Como ya tenemos refs con parent, construimos los vectores ahora.
-    std::deque<std::vector<ElementRef>> sib_storage;
     // agrupar hijos por padre
     // recorremos de nuevo en orden y creamos el vector del padre al primero verlo
     std::unordered_map<const Element*, std::vector<ElementRef>*> sib_map;

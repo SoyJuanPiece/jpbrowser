@@ -6,7 +6,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
-public class JpW {
+public partial class JpW {
   [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rr, B; }
   [StructLayout(LayoutKind.Sequential)] public struct P { public int X, Y; }
 
@@ -74,5 +74,22 @@ public class JpW {
       if(Klass(h) == cls) return Title(h);
     }
     return "";
+  }
+}
+
+// mensajes de teclado/ratón directos a la ventana (no dependen del foco)
+public partial class JpW {
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  public static void PostKey(IntPtr h, int vk){
+    PostMessage(h, 0x100, (IntPtr)vk, IntPtr.Zero);   // WM_KEYDOWN
+    PostMessage(h, 0x101, (IntPtr)vk, IntPtr.Zero);   // WM_KEYUP
+  }
+  public static void PostChar(IntPtr h, int ch){
+    PostMessage(h, 0x102, (IntPtr)ch, IntPtr.Zero);   // WM_CHAR
+  }
+  public static void PostClick(IntPtr h, int x, int y){
+    IntPtr lp = (IntPtr)(((y & 0xFFFF) << 16) | (x & 0xFFFF));
+    PostMessage(h, 0x201, (IntPtr)1, lp);             // WM_LBUTTONDOWN
+    PostMessage(h, 0x202, (IntPtr)1, lp);             // WM_LBUTTONUP
   }
 }
