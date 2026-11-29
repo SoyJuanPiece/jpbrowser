@@ -1,0 +1,109 @@
+// engine.hpp — motor del navegador: pestañas, navegación, chrome UI, input, render
+#pragma once
+#include <string>
+#include <vector>
+#include <memory>
+#include <mutex>
+#include "canvas.hpp"
+#include "layout.hpp"
+#include "html.hpp"
+#include "css.hpp"
+
+namespace jp {
+
+struct Tab {
+  std::string url;
+  std::string title;
+  std::vector<std::string> history;
+  int hist_idx = -1;
+  std::unique_ptr<Document> doc;
+  Stylesheet sheet;
+  std::unique_ptr<LayoutResult> layout;
+  float scroll_x = 0, scroll_y = 0;
+  bool loading = false;
+  std::string error;
+};
+
+// eventos de input del cliente
+struct InputEvent {
+  enum Type { MouseMove, MouseDown, MouseUp, Wheel, KeyDown, KeyUp, Text, Resize, Focus, Blur };
+  Type type = MouseMove;
+  float x=0, y=0;
+  float dx=0, dy=0;       // wheel
+  int button=0;
+  std::string key;        // "Enter","Backspace","ArrowLeft","a","F5"...
+  std::string text;       // caracteres insertados
+  bool ctrl=false, shift=false, alt=false, meta=false;
+  int w=0, h=0;           // resize
+};
+
+class BrowserEngine {
+public:
+  BrowserEngine();
+
+  void resize(int w, int h);
+  void load(const std::string& url);          // navega en la pestaña activa
+  void load_async(const std::string& url);    // ida con estado loading
+
+  void handle(const InputEvent& ev);
+
+  // renderiza frame completo (chrome + contenido) si está sucio
+  // devuelve true si hubo cambios
+  bool render_if_dirty();
+
+  // acceso para el servidor
+  std::vector<uint8_t> snapshot_png();        // PNG del frame actual
+  std::string cursor() const;                 // "default"|"pointer"|"text"|"grab"
+  uint64_t frame_version() const;
+  int width() const { return vw; }
+  int height() const { return vh; }
+  void wait_dirty(uint64_t since, int timeout_ms); // para long-poll
+  void notify_frame();
+
+  std::string debug_info() const;
+
+private:
+  mutable std::mutex mu;
+  int vw = 1280, vh = 800;
+  Canvas frame;
+  uint64_t version = 0;
+  bool dirty = true;
+  std::string cursor_state = "default";
+
+  std::vector<std::unique_ptr<Tab>> tabs;
+  int active_tab = 0;
+
+  // chrome
+  float tab_bar_h = 36;
+  float toolbar_h = 40;
+  float status_h = 0; // dinámico
+  bool omnibox_focused = false;
+  std::string omnibox_text;
+  size_t caret_pos = 0;
+  std::string hover_href;   // para status bar
+  bool hover_content_link = false;
+
+  // rects de UI para hit-testing (en coords de pantalla)
+  struct UIRect { int x,y,w,h; int id; };
+  std::vector<UIRect> ui_rects;
+
+  Tab* tab();
+  const Tab* tab() const;
+  void draw_chrome_status();
+  void draw_chrome();
+  void draw_content();
+  void layout_tab(Tab& t);
+  void navigate(Tab& t, const std::string& url, bool push_history);
+  void apply_input(const InputEvent& ev);
+  std::string current_omnibox_value() const;
+  bool omnibox_hit(float x, float y) const;
+  void update_cursor(float x, float y);
+  void fetch_stylesheets(Tab& t);
+  void fetch_images(Tab& t);
+  std::string resolve(const std::string& base, const std::string& ref) const;
+};
+
+// utilidad compartida: convierte según charset a UTF-8
+std::string to_utf8(const std::string& data, const std::string& charset);
+
+} // namespace jp

@@ -1,0 +1,1098 @@
+// engine.cpp — implementación del motor: navegación, chrome dibujado a mano, input
+#include "engine.hpp"
+#include "http.hpp"
+#include "url.hpp"
+#include "util.hpp"
+#include "paint.hpp"
+#include "image.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <condition_variable>
+#include <unordered_map>
+#include <functional>
+
+namespace jp {
+
+// ======================== charset ========================
+std::string to_utf8(const std::string& data, const std::string& charset){
+  std::string cs = to_lower(charset);
+  if(cs.empty() || cs=="utf-8" || cs=="utf8" || cs=="us-ascii" || cs=="ascii")
+    return data;
+  if(cs=="iso-8859-1" || cs=="latin1" || cs=="latin-1" || cs=="windows-1252" || cs=="cp1252"){
+    std::string out; out.reserve(data.size()*2);
+    for(unsigned char c : data){
+      if(c < 0x80) out.push_back((char)c);
+      else if(c < 0xA0){
+        // windows-1252 especiales
+        static const char* map[32] = {
+          "\xE2\x80\x9A","\xC6\x92","\xE2\x80\x9E","\xE2\x80\xA6","\xE2\x80\xA0","\xE2\x80\xA1",
+          "\xCB\x86","\xE2\x80\xB0","\xC5\xA0","\xE2\x80\xB9","\xC5\x92","\xC5\x8D","\xE2\x80\x9D",
+          "\xE2\x80\x9E","\xE2\x80\xA2","\xE2\x80\x93","\xE2\x80\x94","\xCB\x9C","\xE2\x84\xA2",
+          "\xC5\xA1","\xE2\x80\xBA","\xC5\x93","\xC5\xB0","\xC5\xB8","\xC5\x91","\xC5\x95",
+          "\xE2\x80\x98","\xE2\x80\x99","\xE2\x80\x9C","\xE2\x80\x9D","\xE2\x80\xA2","\xE2\x80\x93" };
+        out += map[c-0x80];
+      } else {
+        out.push_back((char)c); // latin-1 directo
+      }
+    }
+    return out;
+  }
+  // otros: intentar tal cual
+  return data;
+}
+
+// ======================== construcción ========================
+BrowserEngine::BrowserEngine(){
+  frame.resize(vw, vh);
+  frame.clear(Color{32,33,36,255});
+  auto t = std::make_unique<Tab>();
+  tabs.push_back(std::move(t));
+  // página de inicio
+  load("about:start");
+}
+
+Tab* BrowserEngine::tab(){
+  if(active_tab < 0 || active_tab >= (int)tabs.size()) active_tab = 0;
+  return tabs[active_tab].get();
+}
+const Tab* BrowserEngine::tab() const {
+  if(active_tab < 0 || active_tab >= (int)tabs.size()) return tabs.empty()?nullptr:tabs[0].get();
+  return tabs[active_tab].get();
+}
+
+std::string BrowserEngine::resolve(const std::string& base, const std::string& ref) const {
+  return Url::resolve(base, ref);
+}
+
+// ======================== página de inicio (HTML interno) ========================
+static const char* START_PAGE = R"HTML(<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>JPBrowser — Inicio</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 0;
+  background: linear-gradient(160deg, #1a1d24 0%, #22262e 60%, #1c2028 100%);
+  color: #e8eaed;
+  font-family: "DejaVu Sans", Arial, sans-serif;
+  min-height: 100vh;
+}
+.hero { text-align: center; padding-top: 72px; padding-bottom: 28px; }
+.logo { font-size: 54px; font-weight: bold; letter-spacing: 1px; }
+.logo .b { color: #8ab4f8; }
+.tag { color: #9aa0a6; font-size: 16px; margin-top: 8px; }
+.search {
+  max-width: 560px; margin: 26px auto 0; padding: 40px 24px 0;
+}
+.search-box {
+  background: #2f333b; border: 1px solid #3c4043; border-radius: 24px;
+  padding: 13px 22px; color: #e8eaed; font-size: 15px;
+}
+.cards {
+  max-width: 760px; margin: 34px auto 60px; padding: 0 24px;
+  display: flex; flex-wrap: wrap; gap: 14px; justify-content: center;
+}
+.card {
+  background: #2a2e36; border: 1px solid #3c4043; border-radius: 12px;
+  padding: 16px 22px; width: 168px; text-align: center;
+}
+.card a { color: #8ab4f8; text-decoration: none; font-size: 14px; }
+.card .ico { font-size: 26px; margin-bottom: 6px; }
+.note { text-align:center; color:#767c85; font-size:12px; padding-bottom: 40px; }
+h2.sect { max-width: 760px; margin: 10px auto 0; padding: 0 24px; font-size: 15px; color:#9aa0a6; font-weight: normal; }
+</style>
+</head>
+<body>
+<div class="hero">
+  <div class="logo">JP<span class="b">Browser</span></div>
+  <div class="tag">motor web escrito desde cero · C++20 · sin Chromium</div>
+</div>
+<div class="search"><div class="search-box">Escribe una dirección o búsqueda en la barra superior…</div></div>
+<h2 class="sect">Sitios de prueba</h2>
+<div class="cards">
+  <div class="card"><div class="ico">🐙</div><a href="https://github.com">GitHub</a></div>
+  <div class="card"><div class="ico">🌐</div><a href="https://example.com">Example.com</a></div>
+  <div class="card"><div class="ico">📰</div><a href="https://news.ycombinator.com">Hacker News</a></div>
+  <div class="card"><div class="ico">📄</div><a href="https://developer.mozilla.org">MDN</a></div>
+  <div class="card"><div class="ico">🧪</div><a href="about:test">Página de prueba</a></div>
+  <div class="card"><div class="ico">💾</div><a href="about:blank">about:blank</a></div>
+</div>
+<div class="note">motor propio: HTML·CSS·layout·fuentes·imágenes·red — todo desde cero</div>
+</body>
+</html>)HTML";
+
+static const char* TEST_PAGE = R"HTML(<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Página de prueba</title>
+<style>
+body { font-family: sans-serif; margin: 24px; color: #202124; background: #fff; }
+h1 { color: #1a73e8; border-bottom: 2px solid #e8eaed; padding-bottom: 8px; }
+h2 { color: #5f6368; }
+p { line-height: 1.6; font-size: 15px; }
+.box { background: #e8f0fe; border: 1px solid #d2e3fc; border-radius: 8px; padding: 14px 18px; margin: 14px 0; }
+.row { display: flex; gap: 12px; margin: 16px 0; }
+.item { background: #fce8e6; border: 1px solid #f6cbc6; border-radius: 8px; padding: 12px; flex: 1; }
+code, pre { font-family: monospace; background: #f1f3f4; border-radius: 4px; }
+code { padding: 2px 6px; }
+pre { padding: 12px; overflow: auto; border: 1px solid #e0e0e0; }
+ul { line-height: 1.8; }
+.red { color: #d93025; font-weight: bold; }
+.big { font-size: 28px; color: #188038; }
+</style>
+</head>
+<body>
+<h1>Prueba del motor JPBrowser</h1>
+<p>Esta página fue <b>parseada, compuesta y rasterizada</b> por nuestro propio motor:
+tokenizer HTML, parser CSS, cascada de estilos, layout de bloques e inline, y render con fuentes TrueType.</p>
+<div class="box">✅ <b>Cascada y especificidad</b>: esta caja usa <code>background</code>, <code>border</code> y <code>border-radius</code>.</div>
+<h2>Layout flex</h2>
+<div class="row">
+  <div class="item">Item 1<br><span class="red">flex: 1</span></div>
+  <div class="item">Item 2<br><span class="red">flex: 1</span></div>
+  <div class="item">Item 3<br><span class="red">flex: 1</span></div>
+</div>
+<h2>Listas y énfasis</h2>
+<ul>
+  <li>Texto con <i>cursiva</i>, <b>negrita</b>, <u>subrayado</u> y <span class="red">color</span></li>
+  <li>Código: <code>int main() { return 0; }</code></li>
+  <li>Tamaño grande: <span class="big">32px verde</span></li>
+</ul>
+<h2>Bloque de código</h2>
+<pre>function fib(n) {
+  if (n &lt; 2) return n;
+  return fib(n-1) + fib(n-2);
+}</pre>
+<p>Enlace de prueba: <a href="https://github.com">github.com</a> y <a href="about:start">volver al inicio</a>.</p>
+<h2>Colores y texto</h2>
+<p><span style="color:#1a73e8">Azul</span> ·
+<span style="color:#d93025">Rojo</span> ·
+<span style="color:#188038">Verde</span> ·
+<span style="color:#f9ab00">Ámbar</span> ·
+<span style="font-size:20px">20px</span> ·
+<span style="font-size:12px">12px</span></p>
+</body></html>)HTML";
+
+// ======================== navegación ========================
+static std::string read_file_str(const std::string& path){
+  std::ifstream f(path, std::ios::binary);
+  if(!f) return "";
+  return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+void BrowserEngine::navigate(Tab& t, const std::string& raw_url, bool push_history){
+  std::string url = raw_url;
+
+  // about: internas
+  if(starts_with(url, "about:start")){
+    t.url = "about:start";
+    t.title = "Inicio";
+    t.error.clear();
+    t.doc = parse_html(START_PAGE, t.url);
+    t.sheet = Stylesheet{};
+    // extraer <style> del doc
+    fetch_stylesheets(t);
+    layout_tab(t);
+    if(push_history){
+      if(t.hist_idx >= 0 && t.hist_idx < (int)t.history.size()-1)
+        t.history.resize(t.hist_idx+1);
+      t.history.push_back(t.url);
+      t.hist_idx = (int)t.history.size()-1;
+    }
+    dirty = true;
+    return;
+  }
+  if(starts_with(url, "about:test")){
+    t.url = "about:test";
+    t.title = "Prueba";
+    t.doc = parse_html(TEST_PAGE, t.url);
+    fetch_stylesheets(t);
+    layout_tab(t);
+    if(push_history){
+      t.history.push_back(t.url);
+      t.hist_idx = (int)t.history.size()-1;
+    }
+    dirty = true;
+    return;
+  }
+  if(starts_with(url, "about:blank") || url=="about:"){
+    t.url = "about:blank";
+    t.title = "Página en blanco";
+    t.doc = parse_html("<html><head><title>Página en blanco</title></head><body></body></html>", t.url);
+    t.sheet = Stylesheet{};
+    layout_tab(t);
+    if(push_history){
+      t.history.push_back(t.url);
+      t.hist_idx = (int)t.history.size()-1;
+    }
+    dirty = true;
+    return;
+  }
+
+  // file://
+  if(starts_with(url, "file://")){
+    std::string path = url.substr(7);
+    std::string html = read_file_str(path);
+    if(html.empty()){
+      t.error = "No se pudo leer: " + path;
+      t.url = url;
+      dirty = true;
+      return;
+    }
+    t.url = url;
+    t.doc = parse_html(html, t.url);
+    t.title = t.doc->title;
+    fetch_stylesheets(t);
+    layout_tab(t);
+    if(push_history){ t.history.push_back(t.url); t.hist_idx=(int)t.history.size()-1; }
+    dirty = true;
+    return;
+  }
+
+  // red
+  if(!starts_with(url, "http://") && !starts_with(url, "https://")){
+    url = "https://" + url;
+  }
+  t.loading = true;
+  t.error.clear();
+  t.url = url;
+  dirty = true;
+  notify_frame();
+
+  try {
+    HttpRequestOptions opts;
+    opts.timeout_ms = 15000;
+    opts.referer = t.url;
+    HttpResponse resp = http_fetch(url, opts);
+    std::string final_url = resp.final_url.empty() ? url : resp.final_url;
+    t.url = final_url;
+
+    if(resp.status >= 400 || !resp.ok()){
+      if(resp.status == 0){
+        t.error = "Error de red al conectar con " + Url::parse(url)->host;
+      } else {
+        // página de error propia
+        std::string err_html =
+          "<html><head><title>Error " + to_str((long)resp.status) + "</title>"
+          "<style>body{font-family:sans-serif;background:#fff;color:#202124;margin:40px;}"
+          "h1{color:#d93025;} code{background:#f1f3f4;padding:2px 6px;}</style></head><body>"
+          "<h1>Error " + to_str((long)resp.status) + " — " + html_escape(resp.reason) + "</h1>"
+          "<p>No se pudo cargar <code>" + html_escape(final_url) + "</code></p>"
+          "<p><a href=\"about:start\">Volver al inicio</a></p></body></html>";
+        t.doc = parse_html(err_html, final_url);
+        t.sheet = Stylesheet{};
+        layout_tab(t);
+        t.loading = false;
+        if(push_history){ t.history.push_back(t.url); t.hist_idx=(int)t.history.size()-1; }
+        dirty = true;
+        return;
+      }
+    }
+
+    std::string body(resp.body.begin(), resp.body.end());
+    body = to_utf8(body, resp.charset);
+    t.doc = parse_html(body, final_url);
+    t.title = t.doc->title;
+    t.sheet = Stylesheet{};
+    fetch_stylesheets(t);
+    fetch_images(t);
+    layout_tab(t);
+    t.loading = false;
+    if(push_history){
+      t.history.push_back(t.url);
+      t.hist_idx = (int)t.history.size()-1;
+    }
+  } catch(const std::exception& e){
+    t.error = e.what();
+    t.loading = false;
+    // página de error
+    std::string err_html =
+      "<html><head><title>No se pudo cargar</title>"
+      "<style>body{font-family:sans-serif;background:#fff;color:#202124;margin:40px;}"
+      "h1{color:#d93025;}</style></head><body>"
+      "<h1>No se pudo cargar la página</h1>"
+      "<p><b>" + html_escape(t.url) + "</b></p>"
+      "<p>" + html_escape(e.what()) + "</p>"
+      "<p><a href=\"about:start\">Volver al inicio</a></p></body></html>";
+    t.doc = parse_html(err_html, t.url);
+    t.sheet = Stylesheet{};
+    layout_tab(t);
+    dirty = true;
+  }
+}
+
+void BrowserEngine::resize(int w, int h){
+  std::lock_guard lk(mu);
+  if(w < 400) w = 400;
+  if(h < 300) h = 300;
+  vw = w; vh = h;
+  frame.resize(vw, vh);
+  Tab* t = tab();
+  if(t) layout_tab(*t);
+  dirty = true;
+}
+
+void BrowserEngine::load(const std::string& url){
+  std::lock_guard lk(mu);
+  Tab* t = tab();
+  navigate(*t, url, true);
+}
+
+void BrowserEngine::load_async(const std::string& url){
+  load(url);
+}
+
+// ======================== hojas de estilo e imágenes ========================
+void BrowserEngine::fetch_stylesheets(Tab& t){
+  if(!t.doc) return;
+  std::string base = t.url;
+
+  // <base href>
+  t.doc->for_each([&](Element* e){
+    if(e->tag=="base"){
+      std::string href = e->attr("href");
+      if(!href.empty()) base = Url::resolve(t.url, href);
+    }
+  });
+
+  // <style> inline
+  for(auto* st : t.doc->query_all("style")){
+    std::string css;
+    for(auto& c : st->children)
+      if(c->type==Node::TextNode) css += c->data;
+    Stylesheet s = parse_css(css, base);
+    for(auto& r : s.rules) t.sheet.rules.push_back(std::move(r));
+    for(auto& mb : s.media_blocks) t.sheet.media_blocks.push_back(std::move(mb));
+  }
+
+  // <link rel=stylesheet>
+  for(auto* ln : t.doc->query_all("link")){
+    std::string rel = to_lower(ln->attr("rel"));
+    if(rel.find("stylesheet")==std::string::npos) continue;
+    std::string href = ln->attr("href");
+    if(href.empty()) continue;
+    std::string abs = Url::resolve(base, href);
+    // ignorar alternate stylesheet
+    try {
+      HttpRequestOptions opts;
+      opts.timeout_ms = 10000;
+      opts.referer = t.url;
+      HttpResponse resp = http_fetch(abs, opts);
+      if(resp.ok()){
+        std::string css(resp.body.begin(), resp.body.end());
+        css = to_utf8(css, resp.charset);
+        Stylesheet s = parse_css(css, abs);
+        for(auto& r : s.rules) t.sheet.rules.push_back(std::move(r));
+        for(auto& mb : s.media_blocks) t.sheet.media_blocks.push_back(std::move(mb));
+      }
+    } catch(...) { /* CSS no crítico */ }
+  }
+}
+
+// caché de imágenes compartido
+static std::mutex g_img_cache_mu;
+static std::unordered_map<std::string, std::shared_ptr<Image>> g_img_cache;
+
+std::shared_ptr<Image> jp_cached_image(const std::string& src, const std::string& base);
+
+void BrowserEngine::fetch_images(Tab& t){
+  if(!t.doc) return;
+  std::string base = t.url;
+  struct Job { std::string abs; };
+  std::vector<Job> jobs;
+
+  t.doc->for_each([&](Element* e){
+    if(e->tag!="img") return;
+    std::string src = e->attr("src");
+    if(src.empty()) return;
+    if(starts_with(src, "data:image")){
+      auto comma = src.find(',');
+      if(comma != std::string::npos){
+        std::string meta = src.substr(0, comma);
+        std::string payload = src.substr(comma+1);
+        std::vector<uint8_t> bytes;
+        if(meta.find(";base64") != std::string::npos) bytes = base64_decode(payload);
+        else bytes.assign(payload.begin(), payload.end());
+        auto img = decode_image(bytes);
+        if(img){
+          std::lock_guard lk(g_img_cache_mu);
+          g_img_cache[src] = img;
+          e->set_attr("data-jp-w", to_str((long)img->w));
+          e->set_attr("data-jp-h", to_str((long)img->h));
+        }
+      }
+      return;
+    }
+    std::string abs = Url::resolve(base, src);
+    {
+      std::lock_guard lk(g_img_cache_mu);
+      if(g_img_cache.count(abs)){
+        e->set_attr("data-jp-w", to_str((long)g_img_cache[abs]->w));
+        e->set_attr("data-jp-h", to_str((long)g_img_cache[abs]->h));
+        return;
+      }
+    }
+    jobs.push_back({abs});
+  });
+
+  int fetched = 0;
+  for(auto& job : jobs){
+    if(fetched > 40) break;
+    try {
+      HttpRequestOptions opts;
+      opts.timeout_ms = 8000;
+      opts.referer = t.url;
+      HttpResponse resp = http_fetch(job.abs, opts);
+      if(resp.ok()){
+        auto img = decode_image(resp.body);
+        if(img){
+          std::lock_guard lk(g_img_cache_mu);
+          g_img_cache[job.abs] = img;
+          fetched++;
+        }
+      }
+    } catch(...) {}
+  }
+
+  // marcar tamaños intrínsecos
+  t.doc->for_each([&](Element* e){
+    if(e->tag!="img") return;
+    std::string src = e->attr("src");
+    if(src.empty()) return;
+    std::string abs = starts_with(src,"data:") ? src : Url::resolve(base, src);
+    std::lock_guard lk(g_img_cache_mu);
+    auto it = g_img_cache.find(abs);
+    if(it != g_img_cache.end()){
+      e->set_attr("data-jp-w", to_str((long)it->second->w));
+      e->set_attr("data-jp-h", to_str((long)it->second->h));
+    }
+  });
+}
+
+// ======================== layout ========================
+void BrowserEngine::layout_tab(Tab& t){
+  if(!t.doc){ t.layout.reset(); return; }
+  float cw = (float)vw;
+  float ch = (float)(vh - (int)(tab_bar_h + toolbar_h));
+  auto lr = std::make_unique<LayoutResult>(layout_document(t.doc.get(), t.sheet, cw, ch));
+  if(lr->root){
+    std::function<void(LayoutBox*)> walk = [&](LayoutBox* b){
+      if(b->is_image && b->el){
+        std::string src = b->el->attr("src");
+        if(!src.empty()){
+          long w = 0, h = 0;
+          parse_int(b->el->attr("data-jp-w"), w);
+          parse_int(b->el->attr("data-jp-h"), h);
+          b->intrinsic_w = (float)w;
+          b->intrinsic_h = (float)h;
+          b->image = jp_cached_image(src, t.url);
+        }
+      }
+      for(auto& c : b->children) walk(c.get());
+    };
+    walk(lr->root.get());
+  }
+  t.layout = std::move(lr);
+  t.scroll_y = std::max(0.f, t.scroll_y);
+}
+
+std::shared_ptr<Image> jp_cached_image(const std::string& src, const std::string& base){
+  std::string abs = starts_with(src,"data:") ? src : Url::resolve(base, src);
+  std::lock_guard lk(g_img_cache_mu);
+  auto it = g_img_cache.find(abs);
+  return it==g_img_cache.end() ? nullptr : it->second;
+}
+
+// ======================== chrome UI ========================
+namespace {
+  // paleta
+  constexpr Color BG_WINDOW   {24, 26, 30, 255};
+  constexpr Color BG_TABBAR   {32, 34, 38, 255};
+  constexpr Color BG_TAB_ACT  {45, 48, 54, 255};
+  constexpr Color BG_TAB_INACT {32, 34, 38, 255};
+  constexpr Color BG_TOOLBAR  {45, 48, 54, 255};
+  constexpr Color BG_OMNIBOX  {32, 34, 38, 255};
+  constexpr Color FG_PRIMARY  {232, 234, 237, 255};
+  constexpr Color FG_SECOND   {154, 160, 166, 255};
+  constexpr Color ACCENT      {138, 180, 248, 255};
+  constexpr Color BTN_HOVER   {58, 62, 70, 255};
+  constexpr Color BORDER      {60, 64, 67, 255};
+  constexpr Color STATUS_BG   {45, 48, 54, 255};
+}
+
+static void draw_text_str(Canvas& c, Font* f, float size, float x, float baseline,
+                          const std::string& text, Color color, float letter_spacing=0){
+  if(!f || text.empty()) return;
+  float pen = x;
+  size_t i = 0;
+  while(i < text.size()){
+    uint32_t cp; int k = utf8_decode(text.data()+i, text.size()-i, cp);
+    if(!k){ i++; continue; }
+    i += k;
+    uint32_t gid = f->glyph_for_codepoint(cp);
+    GlyphBitmap gb = f->rasterize(gid, size);
+    if(gb.w>0 && gb.h>0 && !gb.cover.empty()){
+      c.draw_coverage((int)(pen + gb.left + 0.5f), (int)(baseline + gb.top + 0.5f),
+                      gb.w, gb.h, gb.cover.data(), color);
+    }
+    pen += gb.advance + letter_spacing;
+  }
+}
+static float text_width_str(Font* f, float size, const std::string& text, float ls=0){
+  return measure_text_width(f, size, text, ls);
+}
+
+static std::string truncate_mid(const std::string& s, size_t max_len){
+  if(s.size() <= max_len) return s;
+  size_t keep = max_len/2 - 1;
+  return s.substr(0, keep) + "…" + s.substr(s.size()-keep);
+}
+
+void BrowserEngine::draw_chrome(){
+  auto& db = FontDb::get();
+  std::shared_ptr<Font> sans = db.default_sans();
+  Font* f = sans.get();
+
+  ui_rects.clear();
+  int W = vw;
+
+  // ---- barra de pestañas ----
+  frame.fill_rect(0, 0, W, (int)tab_bar_h, BG_TABBAR);
+  float tx = 8;
+  for(size_t i=0;i<tabs.size();i++){
+    bool active = ((int)i == active_tab);
+    int tw = 200;
+    int th = (int)tab_bar_h - 4;
+    int ty = (int)tab_bar_h - th;
+    Color bg = active ? BG_TAB_ACT : BG_TAB_INACT;
+    // hover si no activa
+    frame.fill_round_rect((int)tx, ty, tw, th, 8, bg);
+    // título
+    std::string title = tabs[i]->title.empty() ? (tabs[i]->url.empty() ? "Nueva pestaña" : tabs[i]->url) : tabs[i]->title;
+    title = truncate_mid(title, 22);
+    float baseline = ty + th/2 + 5;
+    draw_text_str(frame, f, 12.5f, tx + 12, baseline, title,
+                  active ? FG_PRIMARY : FG_SECOND);
+    // botón cerrar (×) al final
+    std::string x_glyph = "×";
+    draw_text_str(frame, f, 14, tx + tw - 22, baseline, x_glyph, FG_SECOND);
+    ui_rects.push_back({(int)tx, ty, tw, th, 1000 + (int)i});      // switch tab
+    ui_rects.push_back({(int)tx + tw - 26, ty, 24, th, 2000 + (int)i}); // close
+    tx += tw + 4;
+  }
+  // botón +
+  draw_text_str(frame, f, 18, tx + 8, tab_bar_h/2 + 6, "+", FG_SECOND);
+  ui_rects.push_back({(int)tx, 0, 32, (int)tab_bar_h, 3000}); // new tab
+
+  // ---- toolbar ----
+  int tb_y = (int)tab_bar_h;
+  frame.fill_rect(0, tb_y, W, (int)toolbar_h, BG_TOOLBAR);
+
+  // botones: atrás, adelante, recargar
+  auto draw_arrow = [&](int cx, int cy, bool left, Color col){
+    // triángulo simple con líneas
+    for(int i=0;i<7;i++){
+      int y = cy - 6 + i;
+      int half = i < 4 ? i+1 : 7-i;
+      int x0 = left ? cx - half + 1 : cx - half;
+      frame.fill_rect(x0, y, half, 1, col);
+    }
+    frame.fill_rect(left? cx : cx-6, cy, 8, 2, col);
+  };
+  auto draw_reload = [&](int cx, int cy, Color col){
+    // arco aproximado: círculo con hueco + punta
+    for(int a=-60; a<220; a++){
+      double r = 7;
+      double rad = a * 3.14159265 / 180;
+      int x = cx + (int)(cos(rad)*r);
+      int y = cy + (int)(sin(rad)*r);
+      frame.fill_rect(x, y, 1, 1, col);
+    }
+    frame.fill_rect(cx+5, cy-9, 4, 3, col);
+  };
+
+  bool can_back = tab() && tab()->hist_idx > 0;
+  bool can_fwd = tab() && tab()->hist_idx >= 0 && tab()->hist_idx < (int)tab()->history.size()-1;
+
+  draw_arrow(22, tb_y + (int)toolbar_h/2, true, can_back ? FG_PRIMARY : FG_SECOND);
+  draw_arrow(56, tb_y + (int)toolbar_h/2, false, can_fwd ? FG_PRIMARY : FG_SECOND);
+  draw_reload(92, tb_y + (int)toolbar_h/2, FG_SECOND);
+  ui_rects.push_back({8, tb_y, 28, (int)toolbar_h, 4000});  // back
+  ui_rects.push_back({42, tb_y, 28, (int)toolbar_h, 4001}); // fwd
+  ui_rects.push_back({78, tb_y, 28, (int)toolbar_h, 4002}); // reload
+
+  // omnibox
+  int ob_x = 118, ob_w = W - ob_x - 16;
+  int ob_y = tb_y + 6, ob_h = (int)toolbar_h - 12;
+  Color ob_bg = omnibox_focused ? Color{40,43,50,255} : BG_OMNIBOX;
+  frame.fill_round_rect(ob_x, ob_y, ob_w, ob_h, ob_h/2, ob_bg);
+  // borde sutil cuando enfocado
+  if(omnibox_focused){
+    // dibujar borde redondeado: contorno con fill_round_rect más grande detrás
+    frame.fill_round_rect(ob_x-1, ob_y-1, ob_w+2, ob_h+2, ob_h/2+1, ACCENT);
+    frame.fill_round_rect(ob_x, ob_y, ob_w, ob_h, ob_h/2, ob_bg);
+  }
+  ui_rects.push_back({ob_x, ob_y, ob_w, ob_h, 5000});
+
+  // texto del omnibox
+  std::string ob_text = omnibox_focused ? omnibox_text
+                       : (tab() ? (tab()->loading ? "Cargando… " + tab()->url : tab()->url) : "");
+  // candado si https
+  std::string shown = ob_text;
+  float tx0 = ob_x + 14;
+  if(!omnibox_focused && starts_with(shown, "https://")){
+    // candado pequeño
+    int lx = ob_x + 12, ly = ob_y + ob_h/2;
+    frame.fill_rect(lx, ly-3, 8, 7, FG_SECOND);
+    frame.fill_rect(lx+2, ly-6, 4, 4, FG_SECOND);
+    frame.fill_rect(lx+3, ly-2, 2, 3, ob_bg);
+    tx0 = ob_x + 28;
+    shown = shown.substr(8);
+  }
+  std::string display = truncate_mid(shown, 120);
+  float base = ob_y + ob_h/2 + 4.5f;
+  draw_text_str(frame, f, 13, tx0, base, display,
+                omnibox_focused ? FG_PRIMARY : FG_SECOND);
+  // caret
+  if(omnibox_focused){
+    std::string before = omnibox_text.substr(0, caret_pos);
+    float cw = text_width_str(f, 13, before);
+    int caret_x = (int)(tx0 + cw) + 1;
+    frame.fill_rect(caret_x, ob_y + 7, 1, ob_h - 14, ACCENT);
+  }
+
+  // separador toolbar/contenido
+  frame.fill_rect(0, tb_y + (int)toolbar_h - 1, W, 1, BORDER);
+}
+
+void BrowserEngine::draw_content(){
+  Tab* t = tab();
+  int content_y = (int)(tab_bar_h + toolbar_h);
+  int content_h = vh - content_y - (int)status_h;
+
+  // fondo del área de contenido
+  frame.set_clip(0, content_y, vw, content_h);
+
+  if(!t || !t->layout || !t->layout->root){
+    frame.fill_rect(0, content_y, vw, content_h, Color{255,255,255,255});
+    auto& db = FontDb::get();
+    if(t && !t->error.empty()){
+      draw_text_str(frame, db.default_sans().get(), 15, 24, content_y + 40,
+                    "Error: " + t->error, Color{217,48,37,255});
+    }
+    frame.reset_clip();
+    return;
+  }
+
+  PaintOptions po;
+  po.scroll_x = t->scroll_x;
+  po.scroll_y = t->scroll_y;
+  po.viewport_w = (float)vw;
+  po.viewport_h = (float)content_h;
+  po.clip_x = 0;
+  po.clip_y = (float)content_y;
+  paint_document(frame, *t->layout, po);
+
+  // barra de scroll si el contenido es más alto
+  float doc_h = t->layout->document_height;
+  if(doc_h > content_h + 4){
+    int sb_w = 12;
+    int sb_x = vw - sb_w;
+    frame.fill_rect(sb_x, content_y, sb_w, content_h, Color{240,240,240,255});
+    float track = (float)content_h;
+    float thumb_h = std::max(30.f, track * (content_h/doc_h));
+    float max_scroll = doc_h - content_h;
+    float thumb_y = content_y + (track - thumb_h) * (t->scroll_y / max_scroll);
+    frame.fill_round_rect(sb_x + 2, (int)thumb_y, sb_w - 4, (int)thumb_h, 4,
+                          Color{180,182,186,255});
+  }
+  frame.reset_clip();
+}
+
+void BrowserEngine::draw_chrome_status(){
+  Tab* t = tab();
+  std::string status = hover_href;
+  int y = vh - (int)status_h;
+  if(!status.empty()){
+    frame.fill_rect(0, y, vw, (int)status_h, STATUS_BG);
+    auto& db = FontDb::get();
+    draw_text_str(frame, db.default_sans().get(), 12, 10, y + 15,
+                  truncate_mid(status, 140), ACCENT);
+  }
+  (void)t;
+}
+
+bool BrowserEngine::render_if_dirty(){
+  std::lock_guard lk(mu);
+  if(!dirty) return false;
+  dirty = false;
+
+  // estado de loading
+  Tab* t = tab();
+  status_h = (t && !hover_href.empty()) ? 22 : 0;
+
+  draw_chrome();
+  draw_content();
+  draw_chrome_status();
+  version++;
+  return true;
+}
+
+// ======================== input ========================
+bool BrowserEngine::omnibox_hit(float x, float y) const {
+  int ob_x = 118;
+  int tb_y = (int)tab_bar_h;
+  int ob_y = tb_y + 6, ob_h = (int)toolbar_h - 12;
+  int ob_w = vw - ob_x - 16;
+  return x>=ob_x && x<ob_x+ob_w && y>=ob_y && y<ob_y+ob_h;
+}
+
+std::string BrowserEngine::current_omnibox_value() const {
+  return omnibox_focused ? omnibox_text : (tab() ? tab()->url : "");
+}
+
+void BrowserEngine::update_cursor(float x, float y){
+  // UI rects
+  for(auto& r : ui_rects){
+    if(x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h){
+      if(r.id==5000){ cursor_state = "text"; return; }
+      cursor_state = "pointer"; return;
+    }
+  }
+  // contenido: links
+  int content_y = (int)(tab_bar_h + toolbar_h);
+  if(y >= content_y && tab() && tab()->layout){
+    float doc_x = x + tab()->scroll_x;
+    float doc_y = y - content_y + tab()->scroll_y;
+    std::string href = hit_test_link(*tab()->layout, doc_x, doc_y);
+    cursor_state = href.empty() ? "default" : "pointer";
+    return;
+  }
+  cursor_state = "default";
+}
+
+void BrowserEngine::apply_input(const InputEvent& ev){
+  int content_y = (int)(tab_bar_h + toolbar_h);
+
+  switch(ev.type){
+    case InputEvent::Resize: {
+      if(ev.w >= 400 && ev.h >= 300){
+        vw = ev.w; vh = ev.h;
+        frame.resize(vw, vh);
+        Tab* t = tab();
+        if(t) layout_tab(*t);
+        dirty = true;
+      }
+      break;
+    }
+    case InputEvent::MouseMove: {
+      // hover de links en contenido
+      Tab* t = tab();
+      std::string new_hover;
+      if(t && t->layout && ev.y >= content_y){
+        float doc_x = ev.x + t->scroll_x;
+        float doc_y = ev.y - content_y + t->scroll_y;
+        new_hover = hit_test_link(*t->layout, doc_x, doc_y);
+      }
+      if(new_hover != hover_href){
+        hover_href = new_hover;
+        dirty = true;
+      }
+      update_cursor(ev.x, ev.y);
+      break;
+    }
+    case InputEvent::MouseDown: {
+      // UI rects primero
+      for(auto it = ui_rects.rbegin(); it != ui_rects.rend(); ++it){
+        auto& r = *it;
+        if(ev.x>=r.x && ev.x<r.x+r.w && ev.y>=r.y && ev.y<r.y+r.h){
+          if(r.id==3000){ // nueva pestaña
+            auto t = std::make_unique<Tab>();
+            tabs.push_back(std::move(t));
+            active_tab = (int)tabs.size()-1;
+            navigate(*tabs.back(), "about:start", true);
+            dirty = true;
+            return;
+          }
+          if(r.id >= 2000 && r.id < 3000){ // cerrar pestaña
+            int idx = r.id - 2000;
+            if(tabs.size() > 1){
+              tabs.erase(tabs.begin()+idx);
+              if(active_tab >= (int)tabs.size()) active_tab = (int)tabs.size()-1;
+              else if(active_tab > idx) active_tab--;
+              dirty = true;
+            }
+            return;
+          }
+          if(r.id >= 1000 && r.id < 2000){ // switch tab
+            active_tab = r.id - 1000;
+            omnibox_focused = false;
+            hover_href.clear();
+            dirty = true;
+            return;
+          }
+          if(r.id==4000){ // back
+            Tab* t = tab();
+            if(t && t->hist_idx > 0){
+              t->hist_idx--;
+              navigate(*t, t->history[t->hist_idx], false);
+              dirty = true;
+            }
+            return;
+          }
+          if(r.id==4001){ // forward
+            Tab* t = tab();
+            if(t && t->hist_idx >= 0 && t->hist_idx < (int)t->history.size()-1){
+              t->hist_idx++;
+              navigate(*t, t->history[t->hist_idx], false);
+              dirty = true;
+            }
+            return;
+          }
+          if(r.id==4002){ // reload
+            Tab* t = tab();
+            if(t && !t->url.empty()){
+              std::string u = t->url;
+              // quitar del history para no duplicar
+              navigate(*t, u, false);
+              dirty = true;
+            }
+            return;
+          }
+          if(r.id==5000){ // omnibox
+            omnibox_focused = true;
+            omnibox_text = tab() ? tab()->url : "";
+            if(omnibox_text == "about:start" || omnibox_text=="about:blank") omnibox_text = "";
+            caret_pos = omnibox_text.size();
+            dirty = true;
+            return;
+          }
+        }
+      }
+      // contenido
+      if(ev.y >= content_y){
+        Tab* t = tab();
+        if(t && t->layout){
+          float doc_x = ev.x + t->scroll_x;
+          float doc_y = ev.y - content_y + t->scroll_y;
+          std::string href = hit_test_link(*t->layout, doc_x, doc_y);
+          if(!href.empty()){
+            std::string abs = resolve(t->url, href);
+            omnibox_focused = false;
+            load(abs);
+            return;
+          }
+        }
+      } else {
+        // click fuera del omnibox → desenfocar
+        if(omnibox_focused){
+          omnibox_focused = false;
+          dirty = true;
+        }
+      }
+      break;
+    }
+    case InputEvent::Wheel: {
+      Tab* t = tab();
+      if(t && t->layout){
+        float doc_h = t->layout->document_height;
+        float content_h = (float)(vh - content_y - (int)status_h);
+        float max_scroll = std::max(0.f, doc_h - content_h);
+        t->scroll_y = std::clamp(t->scroll_y - ev.dy, 0.f, max_scroll);
+        dirty = true;
+      }
+      break;
+    }
+    case InputEvent::Text: {
+      if(!omnibox_focused) break;
+      // insertar texto en caret
+      std::string t = ev.text;
+      omnibox_text.insert(caret_pos, t);
+      caret_pos += t.size();
+      dirty = true;
+      break;
+    }
+    case InputEvent::KeyDown: {
+      const std::string& k = ev.key;
+      // atajos globales
+      if(ev.ctrl && (k=="l"||k=="L")){
+        omnibox_focused = true;
+        omnibox_text = tab()?tab()->url:"";
+        caret_pos = omnibox_text.size();
+        dirty = true;
+        return;
+      }
+      if(ev.ctrl && (k=="t"||k=="T")){
+        auto t = std::make_unique<Tab>();
+        tabs.push_back(std::move(t));
+        active_tab = (int)tabs.size()-1;
+        navigate(*tabs.back(), "about:start", true);
+        dirty = true;
+        return;
+      }
+      if(ev.ctrl && (k=="w"||k=="W")){
+        if(tabs.size()>1){
+          tabs.erase(tabs.begin()+active_tab);
+          if(active_tab >= (int)tabs.size()) active_tab = (int)tabs.size()-1;
+          dirty = true;
+        }
+        return;
+      }
+      if(ev.ctrl && (k=="r"||k=="R")){
+        Tab* t = tab();
+        if(t && !t->url.empty()) navigate(*t, t->url, false);
+        dirty = true;
+        return;
+      }
+      if(k=="F5"){
+        Tab* t = tab();
+        if(t && !t->url.empty()) navigate(*t, t->url, false);
+        dirty = true;
+        return;
+      }
+      if(ev.alt && k=="ArrowLeft"){
+        Tab* t = tab();
+        if(t && t->hist_idx>0){ t->hist_idx--; navigate(*t, t->history[t->hist_idx], false); dirty=true; }
+        return;
+      }
+      if(ev.alt && k=="ArrowRight"){
+        Tab* t = tab();
+        if(t && t->hist_idx>=0 && t->hist_idx<(int)t->history.size()-1){
+          t->hist_idx++; navigate(*t, t->history[t->hist_idx], false); dirty=true;
+        }
+        return;
+      }
+      // cambiar pestañas con Ctrl+Tab
+      if(ev.ctrl && k=="Tab"){
+        active_tab = (active_tab+1) % (int)tabs.size();
+        omnibox_focused = false;
+        dirty = true;
+        return;
+      }
+
+      if(omnibox_focused){
+        if(k=="Enter"){
+          std::string v = omnibox_text;
+          omnibox_focused = false;
+          if(!v.empty()){
+            // ¿es búsqueda o URL?
+            bool looks_url = v.find(' ')==std::string::npos &&
+              (v.find('.')!=std::string::npos || starts_with(v,"http") || v=="localhost" ||
+               starts_with(v,"about:") || starts_with(v,"file:"));
+            if(looks_url) load(v);
+            else load("https://duckduckgo.com/html/?q=" + v); // búsqueda por defecto
+          }
+          dirty = true;
+          return;
+        }
+        if(k=="Escape"){
+          omnibox_focused = false;
+          dirty = true;
+          return;
+        }
+        if(k=="Backspace"){
+          if(caret_pos>0){
+            // borrar codepoint completo
+            size_t del = caret_pos-1;
+            while(del>0 && ((unsigned char)omnibox_text[del] & 0xC0)==0x80) del--;
+            omnibox_text.erase(del, caret_pos-del);
+            caret_pos = del;
+            dirty = true;
+          }
+          return;
+        }
+        if(k=="Delete"){
+          if(caret_pos < omnibox_text.size()){
+            size_t e = caret_pos+1;
+            while(e<omnibox_text.size() && ((unsigned char)omnibox_text[e] & 0xC0)==0x80) e++;
+            omnibox_text.erase(caret_pos, e-caret_pos);
+            dirty = true;
+          }
+          return;
+        }
+        if(k=="ArrowLeft"){ if(caret_pos>0){ caret_pos--; while(caret_pos>0 && ((unsigned char)omnibox_text[caret_pos]&0xC0)==0x80) caret_pos--; dirty=true; } return; }
+        if(k=="ArrowRight"){
+          if(caret_pos<omnibox_text.size()){ caret_pos++; while(caret_pos<omnibox_text.size() && ((unsigned char)omnibox_text[caret_pos]&0xC0)==0x80) caret_pos++; dirty=true; }
+          return;
+        }
+        if(k=="Home"){ caret_pos=0; dirty=true; return; }
+        if(k=="End"){ caret_pos=omnibox_text.size(); dirty=true; return; }
+        if(ev.ctrl && (k=="a"||k=="A")){ caret_pos=0; dirty=true; return; }
+        if(k.size()==1 && !ev.ctrl && !ev.meta){
+          omnibox_text.insert(caret_pos, k);
+          caret_pos += 1;
+          dirty = true;
+          return;
+        }
+      } else {
+        // scroll con teclado
+        Tab* t = tab();
+        if(t && t->layout){
+          float doc_h = t->layout->document_height;
+          float ch = (float)(vh - content_y);
+          float max_scroll = std::max(0.f, doc_h - ch);
+          float step = 0;
+          if(k=="ArrowDown") step = 60;
+          if(k=="ArrowUp") step = -60;
+          if(k=="PageDown"||k==" ") step = ch*0.85f;
+          if(k=="PageUp") step = -ch*0.85f;
+          if(k=="Home") { t->scroll_y = 0; dirty=true; return; }
+          if(k=="End") { t->scroll_y = max_scroll; dirty=true; return; }
+          if(step != 0){
+            t->scroll_y = std::clamp(t->scroll_y + step, 0.f, max_scroll);
+            dirty = true;
+          }
+        }
+      }
+      break;
+    }
+    default: break;
+  }
+}
+
+void BrowserEngine::handle(const InputEvent& ev){
+  std::lock_guard lk(mu);
+  apply_input(ev);
+}
+
+// ======================== API para servidor ========================
+std::vector<uint8_t> BrowserEngine::snapshot_png(){
+  std::lock_guard lk(mu);
+  return frame.encode_png();
+}
+
+std::string BrowserEngine::cursor() const {
+  std::lock_guard lk(mu);
+  return cursor_state;
+}
+
+uint64_t BrowserEngine::frame_version() const {
+  std::lock_guard lk(mu);
+  return version;
+}
+
+void BrowserEngine::notify_frame(){
+  // asume mu ya tomado o llamada externa sin lock — usa version++
+  version++;
+}
+
+void BrowserEngine::wait_dirty(uint64_t since, int timeout_ms){
+  // polling simple con condvar en el servidor; aquí solo cedemos
+  // el servidor hará el wait — implementado en server.cpp con sleep
+  (void)since; (void)timeout_ms;
+}
+
+std::string BrowserEngine::debug_info() const {
+  std::lock_guard lk(mu);
+  std::string s = "JPBrowser v0.1 | tabs=" + to_str((long)tabs.size());
+  if(tab()) s += " | url=" + tab()->url;
+  s += " | frame=" + to_str((long)vw) + "x" + to_str((long)vh);
+  s += " | ver=" + to_str((long)version);
+  return s;
+}
+
+} // namespace jp

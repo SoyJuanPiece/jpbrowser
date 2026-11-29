@@ -1,0 +1,5 @@
+build/
+jpbrowser
+jpbrowser_asan
+jpbrowser_dbg
+*.png
