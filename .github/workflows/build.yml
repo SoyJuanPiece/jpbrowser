@@ -69,9 +69,9 @@ jobs:
             [JpF]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
             Start-Sleep -Milliseconds 300
             Add-Type -AssemblyName System.Windows.Forms
-            [System.Windows.Forms.SendKeys]::SendKeys("^l")
+            [System.Windows.Forms.SendKeys]::SendWait("^l")
             Start-Sleep -Milliseconds 200
-            [System.Windows.Forms.SendKeys]::SendKeys("https://example.com{ENTER}")
+            [System.Windows.Forms.SendKeys]::SendWait("https://example.com{ENTER}")
             Step "enter enviado; esperando fetch 8s"
             Start-Sleep -Seconds 8
             $p.Refresh()
