@@ -313,24 +313,27 @@ int run_window(BrowserEngine& engine, const std::string& start_url){
     g_probe = GetEnvironmentVariableW(L"JPB_PROBE", dummy, 8) > 0;
   }
 
-  WNDCLASSW wc{};
+  // APIs ANSI (A): en este binario las versiones W escribían el título
+  // truncado a1 wchar (verificado en CI: 'J'/'I'/'p'); notepad (control)
+  // mostraba títulos completos, así que el workaround es API A + ACP.
+  WNDCLASSA wc{};
   wc.lpfnWndProc   = wnd_proc;
-  wc.hInstance     = GetModuleHandleW(NULL);
+  wc.hInstance     = GetModuleHandleA(NULL);
   wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
   wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
-  wc.lpszClassName = L"JPBrowserWindow";
-  if(!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS){
+  wc.lpszClassName = "JPBrowserWindow";
+  if(!RegisterClassA(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS){
     return 1;
   }
 
   RECT wr{0, 0, kStartW, kStartH};
   DWORD style = WS_OVERLAPPEDWINDOW;
   AdjustWindowRect(&wr, style, FALSE);
-  g_hwnd = CreateWindowExW(0, L"JPBrowserWindow", L"JPBrowser",
+  g_hwnd = CreateWindowExA(0, "JPBrowserWindow", "JPBrowser",
                            style,
                            CW_USEDEFAULT, CW_USEDEFAULT,
                            wr.right - wr.left, wr.bottom - wr.top,
-                           NULL, NULL, GetModuleHandleW(NULL), NULL);
+                           NULL, NULL, GetModuleHandleA(NULL), NULL);
   if(!g_hwnd) return 1;
 
   // primera carga síncrona (la ventana aún no existe): frame listo al mostrar
@@ -360,24 +363,25 @@ int run_window(BrowserEngine& engine, const std::string& start_url){
       static bool probed = false;
       if(!probed){
         probed = true;
-        std::string t1;
-        bool got = engine.page_title_nowait(t1);
-        wchar_t pre[256]; pre[0] = 0;
-        int glen = GetWindowTextW(g_hwnd, pre, 256);
-        int wn = MultiByteToWideChar(CP_UTF8, 0, t1.c_str(), -1, NULL, 0);
-        wchar_t msg[256];
-        swprintf(msg, 256, L"probe got=%d tlen=%d wn=%d gt=%d",
-                 got ? 1 : 0, (int)t1.size(), wn, glen);
-        SetWindowTextW(g_hwnd, msg);
+        char pre[256]; pre[0] = 0;
+        int glen = GetWindowTextA(g_hwnd, pre, 256);
+        char msg[256];
+        snprintf(msg, sizeof msg, "probe ANSI ok gt=%d prev='%s'", glen, pre);
+        SetWindowTextA(g_hwnd, msg);          // test A: debe verse completo
+        SetWindowTextW(g_hwnd, L"WTEST");     // test W (se espera truncado)
+        SetWindowTextA(g_hwnd, msg);          // el que debe prevalecer
       }
     } else {
       std::string title;
       if(engine.page_title_nowait(title) && title != g_last_title){
         g_last_title = title;
+        // UTF-8 → wide → ACP (título ANSI de la ventana)
         int wn = MultiByteToWideChar(CP_UTF8, 0, title.c_str(), -1, NULL, 0);
         std::wstring wt(wn, 0);
         MultiByteToWideChar(CP_UTF8, 0, title.c_str(), -1, &wt[0], wn);
-        SetWindowTextW(g_hwnd, wt.c_str());
+        char acp[512];
+        int an = WideCharToMultiByte(CP_ACP, 0, wt.c_str(), -1, acp, (int)sizeof acp, NULL, NULL);
+        if(an > 0) SetWindowTextA(g_hwnd, acp);
       }
     }
 
