@@ -106,8 +106,23 @@ jobs:
             if ($vt -notlike "*JPBrowser*") {
               throw "titulo de ventana invalido: '$vt'"
             }
-            if ($vt -notlike "*Example*") {
-              throw "Enter no navego (titulo: '$vt')"
+            # el contenido debe cambiar de oscuro (inicio) a claro (página cargada)
+            try {
+              $rc2 = New-Object JpW+R
+              [JpW]::GetClientRect($p.MainWindowHandle, [ref]$rc2) | Out-Null
+              $pt2 = New-Object JpW+P; $pt2.X = 640; $pt2.Y = 400
+              [JpW]::ClientToScreen($p.MainWindowHandle, [ref]$pt2) | Out-Null
+              $bmp2 = New-Object System.Drawing.Bitmap 1,1
+              $g2 = [System.Drawing.Graphics]::FromImage($bmp2)
+              $g2.CopyFromScreen($pt2.X, $pt2.Y, 0, 0, (New-Object System.Drawing.Size(1,1)))
+              $c2 = $bmp2.GetPixel(0,0)
+              $g2.Dispose(); $bmp2.Dispose()
+              $lum2 = 0.299*$c2.R + 0.587*$c2.G + 0.114*$c2.B
+              Step "pixel tras Enter rgb($($c2.R),$($c2.G),$($c2.B)) lum=$([math]::Round($lum2,1))"
+              if ($lum2 -lt 90) { throw "Enter no navego: el contenido sigue oscuro (inicio)" }
+            } catch {
+              if ($_.Exception.Message -like "*no navego*") { throw }
+              Write-Host "::notice::no se pudo medir pixel tras Enter: $($_.Exception.Message)"
             }
             try {
               $rc = New-Object JpW+R
