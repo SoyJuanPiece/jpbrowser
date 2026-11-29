@@ -85,13 +85,26 @@ jobs:
             }
             # click en el omnibox + texto + Enter vía PostMessage (sin foco)
             $h = $p.MainWindowHandle
+            function Pxl($hx, $px, $py) {
+              $rc = New-Object JpW+R
+              [JpW]::GetClientRect($hx, [ref]$rc) | Out-Null
+              $pt = New-Object JpW+P; $pt.X = $px; $pt.Y = $py
+              [JpW]::ClientToScreen($hx, [ref]$pt) | Out-Null
+              $b = New-Object System.Drawing.Bitmap 1,1
+              $g = [System.Drawing.Graphics]::FromImage($b)
+              $g.CopyFromScreen($pt.X, $pt.Y, 0, 0, (New-Object System.Drawing.Size(1,1)))
+              $c = $b.GetPixel(0,0); $g.Dispose(); $b.Dispose()
+              return 0.299*$c.R + 0.587*$c.G + 0.114*$c.B
+            }
             [JpW]::PostClick($h, 400, 55)
             Start-Sleep -Milliseconds 300
+            Step "caret tras click lum(126,55)=$([math]::Round((Pxl $h 126 55),1)) lum(133,55)=$([math]::Round((Pxl $h 133 55),1))"
             foreach ($ch in "https://example.com".ToCharArray()) {
               [JpW]::PostChar($h, [int]$ch)
               Start-Sleep -Milliseconds 15
             }
             Start-Sleep -Milliseconds 300
+            Step "texto lum(133,55)=$([math]::Round((Pxl $h 133 55),1)) lum(150,55)=$([math]::Round((Pxl $h 150 55),1))"
             [JpW]::PostKey($h, 0x0D)   # Enter
             Step "enter enviado; esperando fetch 8s"
             Start-Sleep -Seconds 8
