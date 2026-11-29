@@ -75,21 +75,21 @@ jobs:
           # sin consola: la ventana principal debe ser el navegador con título de página
           $p.Refresh()
           if ($p.MainWindowTitle -notlike "*JPBrowser*") {
-            Write-Host "::error::MainWindowTitle='\u0027$($p.MainWindowTitle)\u0027 — ¿consola en vez de app? o sin título de página"
+            Write-Host "::error::MainWindowTitle no contiene JPBrowser: $($p.MainWindowTitle) — consola en vez de app, o sin título"
             exit 1
           }
           # píxel del chrome: debe ser oscuro (32,34,38) — detecta UI lavada
           try {
             Add-Type -AssemblyName System.Drawing
             Add-Type @'
-using System; using System.Runtime.InteropServices;
-public class JpW {
-  [StructLayout(LayoutKind.Sequential)] public struct R { public int L,T,Rr,B; }
-  [StructLayout(LayoutKind.Sequential)] public struct P { public int X,Y; }
-  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out R r);
-  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref P p);
-}
-'@
+              using System; using System.Runtime.InteropServices;
+              public class JpW {
+                [StructLayout(LayoutKind.Sequential)] public struct R { public int L,T,Rr,B; }
+                [StructLayout(LayoutKind.Sequential)] public struct P { public int X,Y; }
+                [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out R r);
+                [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref P p);
+              }
+              '@
             $rc = New-Object JpW+R
             [JpW]::GetClientRect($p.MainWindowHandle, [ref]$rc) | Out-Null
             $pt = New-Object JpW+P; $pt.X = 100; $pt.Y = 10
