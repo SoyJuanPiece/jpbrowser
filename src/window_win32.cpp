@@ -22,6 +22,7 @@
 #include <atomic>
 #include <thread>
 #include <chrono>
+#include <cwchar>
 #include <cstring>
 #include "engine.hpp"
 #include "window.hpp"
@@ -45,6 +46,7 @@ int g_fw = 0, g_fh = 0;
 bool g_have_frame = false;
 HCURSOR g_cur = nullptr;
 std::string g_cursor_name = "default";
+std::string g_last_title;
 
 constexpr int kStartW = 1280;
 constexpr int kStartH = 900;
@@ -347,6 +349,18 @@ int run_window(BrowserEngine& engine, const std::string& start_url){
       DispatchMessage(&msg);
     }
     if(!running) break;
+
+    // título de la ventana = pestaña activa (sin bloquear)
+    {
+      std::string title;
+      if(engine.page_title_nowait(title) && title != g_last_title){
+        g_last_title = title;
+        int wn = MultiByteToWideChar(CP_UTF8, 0, title.c_str(), -1, NULL, 0);
+        std::wstring wt(wn, 0);
+        MultiByteToWideChar(CP_UTF8, 0, title.c_str(), -1, &wt[0], wn);
+        SetWindowTextW(g_hwnd, wt.c_str());
+      }
+    }
 
     // recoger frame NUEVO si el motor no está ocupado (nunca espera)
     if(engine.copy_frame_nowait(g_rgba, g_fw, g_fh, ver, &g_cursor_name)){

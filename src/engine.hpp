@@ -58,6 +58,8 @@ public:
   // versión `ver_io` ya es la actual (no copia en ese caso). Para hilos de UI.
   bool copy_frame_nowait(std::vector<uint8_t>& out, int& w, int& h,
                          uint64_t& ver_io, std::string* cursor_out = nullptr);
+  // Título de la pestaña activa sin bloquear (false = motor ocupado).
+  bool page_title_nowait(std::string& out);
   std::string cursor() const;                 // "default"|"pointer"|"text"|"grab"
   uint64_t frame_version() const;
   int width() const { return vw; }

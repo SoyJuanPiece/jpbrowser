@@ -72,8 +72,44 @@ jobs:
             Write-Host "::error::la ventana NO responde durante la carga (fetch en hilo de UI)"
             exit 1
           }
+          # sin consola: la ventana principal debe ser el navegador con título de página
+          $p.Refresh()
+          if ($p.MainWindowTitle -notlike "*JPBrowser*") {
+            Write-Host "::error::MainWindowTitle='\u0027$($p.MainWindowTitle)\u0027 — ¿consola en vez de app? o sin título de página"
+            exit 1
+          }
+          # píxel del chrome: debe ser oscuro (32,34,38) — detecta UI lavada
+          try {
+            Add-Type -AssemblyName System.Drawing
+            Add-Type @'
+using System; using System.Runtime.InteropServices;
+public class JpW {
+  [StructLayout(LayoutKind.Sequential)] public struct R { public int L,T,Rr,B; }
+  [StructLayout(LayoutKind.Sequential)] public struct P { public int X,Y; }
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out R r);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref P p);
+}
+'@
+            $rc = New-Object JpW+R
+            [JpW]::GetClientRect($p.MainWindowHandle, [ref]$rc) | Out-Null
+            $pt = New-Object JpW+P; $pt.X = 100; $pt.Y = 10
+            [JpW]::ClientToScreen($p.MainWindowHandle, [ref]$pt) | Out-Null
+            $bmp = New-Object System.Drawing.Bitmap 1,1
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($pt.X, $pt.Y, 0, 0, (New-Object System.Drawing.Size(1,1)))
+            $c = $bmp.GetPixel(0,0)
+            $g.Dispose(); $bmp.Dispose()
+            $lum = 0.299*$c.R + 0.587*$c.G + 0.114*$c.B
+            Write-Host "pixel chrome = $($c.R),$($c.G),$($c.B) lum=$([math]::Round($lum,1))"
+            if ($lum -gt 90) {
+              Write-Host "::error::chrome lavado: rgb($($c.R),$($c.G),$($c.B)); esperado oscuro ~(32,34,38)"
+              exit 1
+            }
+          } catch {
+            Write-Host "aviso: no se pudo medir pixel ($_)"
+          }
           Stop-Process -Id $p.Id -Force
-          Write-Host "ventana responsiva durante el fetch ✓"
+          Write-Host "ventana responsiva + título de página + chrome opaco ✓"
 
       - name: Empaquetar portátil (zip)
         shell: pwsh
