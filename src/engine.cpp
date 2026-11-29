@@ -1076,6 +1076,19 @@ bool BrowserEngine::copy_frame_nowait(std::vector<uint8_t>& out, int& w, int& h,
   return true;
 }
 
+bool BrowserEngine::page_title_nowait(std::string& out){
+  std::unique_lock<std::mutex> lk(mu, std::try_to_lock);
+  if(!lk.owns_lock()) return false;
+  Tab* t = tab();
+  out = "JPBrowser";
+  if(t){
+    std::string title = t->title.empty() ? (t->url.empty() ? "Nueva pestaña" : t->url)
+                                          : t->title;
+    out = title + " - JPBrowser";
+  }
+  return true;
+}
+
 // ======================== API para servidor ========================
 std::vector<uint8_t> BrowserEngine::snapshot_png(){
   std::lock_guard lk(mu);

@@ -10,6 +10,23 @@
 
 using namespace jp;
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+// El exe es subsystem WINDOWS (sin consola al doble clic, como una app real).
+// Los modos CLI (--salud, --dump, --puerto...) necesitan consola: se adjunta
+// a la de la terminal padre o se crea una.
+static void ensure_console(){
+  if(!AttachConsole(ATTACH_PARENT_PROCESS)) AllocConsole();
+  FILE* f;
+  f = freopen("CONOUT$", "w", stdout); (void)f;
+  f = freopen("CONOUT$", "w", stderr); (void)f;
+  f = freopen("CONIN$", "r", stdin);  (void)f;
+}
+#endif
+
 static void usage(){
   printf(
     "JPBrowser — navegador escrito desde cero (sin Chromium)\n"
@@ -27,6 +44,11 @@ static void usage(){
 }
 
 int main(int argc, char** argv){
+#ifdef _WIN32
+  for(int i = 1; i < argc; i++){
+    if(argv[i][0] == '-'){ ensure_console(); break; }  // flag CLI → consola
+  }
+#endif
   int port = 8080;
   bool port_given = false;
   std::string dump_path;
