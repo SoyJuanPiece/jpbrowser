@@ -23,7 +23,7 @@ DEP := $(OBJ:.o=.d)
 all: $(BIN)
 
 $(BIN): $(OBJ)
-	$(CXX) $(LDFLAGS) -o $@ $^ $(EXTRA_LIBS) $(SSL_LIBS)
+	$(CXX) $(LDFLAGS) -o $@ $^ $(SSL_LIBS) $(EXTRA_LIBS)
 
 build/%.o: src/%.cpp | build
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
