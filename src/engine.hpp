@@ -79,6 +79,7 @@ public:
   bool take_chromium_hide();
   // La vista Chromium informa título/URL reales (redirecciones, SPA).
   void set_page_meta(const std::string& url, const std::string& title);
+  void set_hover_href(const std::string& h){ std::lock_guard lk(mu); hover_href = h; }
   int chrome_height() const { return (int)(tab_bar_h + toolbar_h); }
 
   std::string debug_info() const;
