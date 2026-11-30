@@ -326,6 +326,20 @@ void chromium_show(bool on){
   if(on) g_controller->put_Bounds(g_bounds);
 }
 
+void chromium_find(const std::string& query){
+  if(!g_webview || query.empty()) return;
+  std::string esc;
+  for(char c : query){
+    if(c == '\\') esc += "\\\\";
+    else if(c == '\'') esc += "\\\'";
+    else if(c == '\n') esc += "\\n";
+    else esc += c;
+  }
+  std::string script = "try{ window.find('" + esc + "', false, false, true, false, false, false); }catch(e){}";
+  std::wstring w(script.begin(), script.end());
+  g_webview->ExecuteScript(w.c_str(), nullptr);
+}
+
 bool chromium_is_fullscreen(){ return g_fullscreen; }
 
 void chromium_focus(){

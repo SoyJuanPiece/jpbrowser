@@ -935,6 +935,20 @@ void BrowserEngine::draw_chrome(){
   frame.fill_round_rect(bx, bm_y + 4, 24, 20, 4, BG_OMNIBOX);
   draw_text_str(frame, bm_font.get(), 14, bx + 7, bm_y + 4 + 14, "+", FG_SECOND);
   ui_rects.push_back({bx, bm_y, 24, 28, 7000});
+
+  // barra de búsqueda (find in page)
+  if(find_mode){
+    int fy = bm_y + 28;
+    frame.fill_rect(0, fy, W, 32, BG_TOOLBAR);
+    frame.fill_rect(0, fy + 31, W, 1, BORDER);
+    auto ff = FontDb::get().resolve({"sans-serif"}, "sans-serif", 400, false);
+    frame.fill_round_rect(8, fy + 6, W - 100, 20, 4, BG_OMNIBOX);
+    draw_text_str(frame, ff.get(), 12, 16, fy + 6 + 13, find_query.empty() ? "Buscar en la página…" : find_query, find_query.empty() ? FG_SECOND : FG_PRIMARY);
+    // botón cerrar
+    frame.fill_round_rect(W - 80, fy + 6, 60, 20, 4, BG_OMNIBOX);
+    draw_text_str(frame, ff.get(), 12, W - 72, fy + 6 + 13, "Cerrar", FG_SECOND);
+    ui_rects.push_back({W - 80, fy, 60, 32, 7001});
+  }
 }
 
 void BrowserEngine::draw_content(){
@@ -1161,6 +1175,11 @@ void BrowserEngine::apply_input(const InputEvent& ev){
             dirty = true;
             return;
           }
+          if(r.id == 7001){ // cerrar find
+            find_mode = false;
+            dirty = true;
+            return;
+          }
           if(r.id==5000){ // omnibox
             omnibox_focused = true;
             omnibox_text = tab() ? tab()->url : "";
@@ -1207,6 +1226,12 @@ void BrowserEngine::apply_input(const InputEvent& ev){
       break;
     }
     case InputEvent::Text: {
+      if(find_mode){
+        find_query += ev.text;
+        find_changed = true;
+        dirty = true;
+        break;
+      }
       if(!omnibox_focused) break;
       // insertar texto en caret
       std::string t = ev.text;
@@ -1255,6 +1280,28 @@ void BrowserEngine::apply_input(const InputEvent& ev){
         Tab* t = tab();
         if(t && !t->url.empty() && t->url != "about:start" && t->url != "about:blank")
           add_bookmark(t->title.empty() ? t->url : t->title, t->url);
+        dirty = true;
+        return;
+      }
+      if(ev.ctrl && (k=="f"||k=="F")){
+        find_mode = !find_mode;
+        if(find_mode){ find_query.clear(); find_changed = true; }
+        dirty = true;
+        return;
+      }
+      if(find_mode && k=="Backspace"){
+        if(!find_query.empty()){
+          // borrar último codepoint
+          size_t del = find_query.size()-1;
+          while(del>0 && ((unsigned char)find_query[del] & 0xC0)==0x80) del--;
+          find_query.erase(del);
+          find_changed = true;
+        }
+        dirty = true;
+        return;
+      }
+      if(find_mode && k=="Escape"){
+        find_mode = false;
         dirty = true;
         return;
       }
