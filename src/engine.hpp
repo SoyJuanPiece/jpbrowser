@@ -68,6 +68,14 @@ public:
   void wait_dirty(uint64_t since, int timeout_ms); // para long-poll
   void notify_frame();
 
+  // --- marcadores ---
+  struct Bookmark { std::string title; std::string url; };
+  std::vector<Bookmark> bookmarks;
+  void load_bookmarks();
+  void add_bookmark(const std::string& title, const std::string& url);
+  void remove_bookmark(size_t idx);
+  void save_bookmarks() const;
+
   // --- modo Chromium (WebView2 en Windows) ---
   // El shell sigue siendo nuestro (pestañas, barra, historial, about:start);
   // las webs http(s) las pinta Blink, el motor de Edge/Chrome, dentro de una
@@ -80,7 +88,7 @@ public:
   // La vista Chromium informa título/URL reales (redirecciones, SPA).
   void set_page_meta(const std::string& url, const std::string& title);
   void set_hover_href(const std::string& h){ std::lock_guard lk(mu); hover_href = h; }
-  int chrome_height() const { return (int)(tab_bar_h + toolbar_h); }
+  int chrome_height() const { return (int)(tab_bar_h + toolbar_h + 28); }
 
   std::string debug_info() const;
 

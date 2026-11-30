@@ -5,6 +5,9 @@
 #include "util.hpp"
 #include "paint.hpp"
 #include "image.hpp"
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -60,8 +63,77 @@ BrowserEngine::BrowserEngine(){
   frame.clear(Color{32,33,36,255});
   auto t = std::make_unique<Tab>();
   tabs.push_back(std::move(t));
+  load_bookmarks();
   // página de inicio
   load("about:start");
+}
+
+void BrowserEngine::load_bookmarks(){
+  bookmarks.clear();
+  std::string path;
+#ifdef _WIN32
+  char buf[MAX_PATH];
+  if(GetEnvironmentVariableA("APPDATA", buf, MAX_PATH) > 0)
+    path = std::string(buf) + "\\JPBrowser\\bookmarks.txt";
+#else
+  const char* home = std::getenv("HOME");
+  if(home) path = std::string(home) + "/.config/jpbrowser/bookmarks.txt";
+#endif
+  if(path.empty()) return;
+  std::ifstream f(path);
+  if(!f) return;
+  std::string line;
+  while(std::getline(f, line)){
+    if(line.empty()) continue;
+    size_t tabpos = line.find('\t');
+    Bookmark b;
+    if(tabpos == std::string::npos){ b.title = line; b.url = line; }
+    else { b.title = line.substr(0, tabpos); b.url = line.substr(tabpos+1); }
+    if(!b.url.empty()) bookmarks.push_back(b);
+  }
+}
+
+void BrowserEngine::save_bookmarks() const {
+  std::string dir, path;
+#ifdef _WIN32
+  char buf[MAX_PATH];
+  if(GetEnvironmentVariableA("APPDATA", buf, MAX_PATH) == 0) return;
+  dir = std::string(buf) + "\\JPBrowser";
+  path = dir + "\\bookmarks.txt";
+  CreateDirectoryA(dir.c_str(), nullptr);
+#else
+  const char* home = std::getenv("HOME");
+  if(!home) return;
+  dir = std::string(home) + "/.config/jpbrowser";
+  path = dir + "/bookmarks.txt";
+  std::filesystem::create_directories(dir);
+#endif
+  std::ofstream f(path, std::ios::trunc);
+  if(!f) return;
+  for(const auto& b : bookmarks){
+    std::string title = b.title, url = b.url;
+    for(char& c : title) if(c=='\t'||c=='\n'||c=='\r') c=' ';
+    for(char& c : url) if(c=='\t'||c=='\n'||c=='\r') c=' ';
+    f << title << '\t' << url << '\n';
+  }
+}
+
+void BrowserEngine::add_bookmark(const std::string& title, const std::string& url){
+  if(url.empty()) return;
+  for(const auto& b : bookmarks) if(b.url == url) return;
+  Bookmark b; b.title = title.empty() ? url : title; b.url = url;
+  bookmarks.push_back(b);
+  save_bookmarks();
+  dirty = true;
+  notify_frame();
+}
+
+void BrowserEngine::remove_bookmark(size_t idx){
+  if(idx >= bookmarks.size()) return;
+  bookmarks.erase(bookmarks.begin() + idx);
+  save_bookmarks();
+  dirty = true;
+  notify_frame();
 }
 
 Tab* BrowserEngine::tab(){
@@ -840,8 +912,29 @@ void BrowserEngine::draw_chrome(){
     frame.fill_rect(caret_x, ob_y + 7, 1, ob_h - 14, ACCENT);
   }
 
-  // separador toolbar/contenido
+  // separador toolbar/marcadores
   frame.fill_rect(0, tb_y + (int)toolbar_h - 1, W, 1, BORDER);
+
+  // barra de marcadores
+  int bm_y = tb_y + (int)toolbar_h;
+  frame.fill_rect(0, bm_y, W, 28, BG_TOOLBAR);
+  frame.fill_rect(0, bm_y + 27, W, 1, BORDER);
+  auto bm_font = FontDb::get().resolve({"sans-serif"}, "sans-serif", 400, false);
+  int bx = 8;
+  for(size_t i=0;i<bookmarks.size();i++){
+    std::string label = bookmarks[i].title;
+    if(label.size() > 18) label = label.substr(0,16) + "\xE2\x80\xA6";
+    float tw = text_width_str(bm_font.get(), 12, label) + 16;
+    if(bx + (int)tw > W - 8) break;
+    frame.fill_round_rect(bx, bm_y + 4, (int)tw, 20, 4, BG_OMNIBOX);
+    draw_text_str(frame, bm_font.get(), 12, bx + 8, bm_y + 4 + 13, label, FG_PRIMARY);
+    ui_rects.push_back({bx, bm_y, (int)tw, 28, 6000 + (int)i});
+    bx += (int)tw + 6;
+  }
+  // botón añadir marcador
+  frame.fill_round_rect(bx, bm_y + 4, 24, 20, 4, BG_OMNIBOX);
+  draw_text_str(frame, bm_font.get(), 14, bx + 7, bm_y + 4 + 14, "+", FG_SECOND);
+  ui_rects.push_back({bx, bm_y, 24, 28, 7000});
 }
 
 void BrowserEngine::draw_content(){
@@ -1052,6 +1145,22 @@ void BrowserEngine::apply_input(const InputEvent& ev){
             dirty = true;
             return;
           }
+          if(r.id >= 6000 && r.id < 7000){ // marcador
+            size_t idx = (size_t)(r.id - 6000);
+            if(idx < bookmarks.size()){
+              Tab* t = tab();
+              if(t) navigate(*t, bookmarks[idx].url, true);
+              dirty = true;
+            }
+            return;
+          }
+          if(r.id == 7000){ // añadir marcador
+            Tab* t = tab();
+            if(t && !t->url.empty() && t->url != "about:start" && t->url != "about:blank")
+              add_bookmark(t->title.empty() ? t->url : t->title, t->url);
+            dirty = true;
+            return;
+          }
           if(r.id==5000){ // omnibox
             omnibox_focused = true;
             omnibox_text = tab() ? tab()->url : "";
@@ -1139,6 +1248,13 @@ void BrowserEngine::apply_input(const InputEvent& ev){
       if(ev.ctrl && (k=="r"||k=="R")){
         Tab* t = tab();
         if(t && !t->url.empty()) navigate(*t, t->url, false);
+        dirty = true;
+        return;
+      }
+      if(ev.ctrl && (k=="d"||k=="D")){
+        Tab* t = tab();
+        if(t && !t->url.empty() && t->url != "about:start" && t->url != "about:blank")
+          add_bookmark(t->title.empty() ? t->url : t->title, t->url);
         dirty = true;
         return;
       }
