@@ -10,7 +10,9 @@ ifeq ($(OS),Windows_NT)
   SSL_LIBS := -lssl -lcrypto
   # -mwindows: subsystem WINDOWS (sin consola al doble clic; los modos CLI
   # usan AttachConsole/AllocConsole). windres embebe icono + manifest DPI.
-  EXTRA_LIBS := -mwindows -lws2_32 -lcrypt32 -lbcrypt -luser32 -lgdi32 -lole32 -static -static-libgcc -static-libstdc++
+  # -luuid define IID_IUnknown, que usa el QueryInterface de las opciones de
+  # WebView2 (extensiones). Sin ella el link falla con MinGW.
+  EXTRA_LIBS := -mwindows -lws2_32 -lcrypt32 -lbcrypt -luser32 -lgdi32 -lole32 -luuid -static -static-libgcc -static-libstdc++
   WIN_RES := build/icon_res.o
   # SDK de WebView2 (motor Chromium del sistema) + cargador junto al .exe
   EXTRA_INC := -Ithird_party/webview2/include
