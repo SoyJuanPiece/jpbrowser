@@ -782,12 +782,26 @@ void BrowserEngine::draw_chrome(){
   draw_back(22, tb_y + (int)toolbar_h/2, can_back ? FG_PRIMARY : FG_SECOND);
   draw_fwd(56, tb_y + (int)toolbar_h/2, can_fwd ? FG_PRIMARY : FG_SECOND);
   draw_reload(92, tb_y + (int)toolbar_h/2, FG_SECOND);
+  // home (casita)
+  {
+    int hx = 122, hy = tb_y + (int)toolbar_h/2;
+    // techo
+    for(int i=0;i<7;i++){
+      frame.fill_rect(hx - 6 + i, hy - 8 + i, 2, 2, FG_SECOND);
+      frame.fill_rect(hx + 5 - i, hy - 8 + i, 2, 2, FG_SECOND);
+    }
+    // cuerpo
+    frame.fill_rect(hx - 6, hy - 1, 12, 8, FG_SECOND);
+    // puerta
+    frame.fill_rect(hx - 2, hy + 1, 4, 6, BG_OMNIBOX);
+  }
   ui_rects.push_back({8, tb_y, 28, (int)toolbar_h, 4000});  // back
   ui_rects.push_back({42, tb_y, 28, (int)toolbar_h, 4001}); // fwd
   ui_rects.push_back({78, tb_y, 28, (int)toolbar_h, 4002}); // reload
+  ui_rects.push_back({108, tb_y, 28, (int)toolbar_h, 4003}); // home
 
   // omnibox
-  int ob_x = 118, ob_w = W - ob_x - 16;
+  int ob_x = 140, ob_w = W - ob_x - 16;
   int ob_y = tb_y + 6, ob_h = (int)toolbar_h - 12;
   Color ob_bg = omnibox_focused ? Color{40,43,50,255} : BG_OMNIBOX;
   frame.fill_round_rect(ob_x, ob_y, ob_w, ob_h, ob_h/2, ob_bg);
@@ -1032,6 +1046,12 @@ void BrowserEngine::apply_input(const InputEvent& ev){
             }
             return;
           }
+          if(r.id==4003){ // home
+            Tab* t = tab();
+            if(t) navigate(*t, "about:start", true);
+            dirty = true;
+            return;
+          }
           if(r.id==5000){ // omnibox
             omnibox_focused = true;
             omnibox_text = tab() ? tab()->url : "";
@@ -1108,6 +1128,10 @@ void BrowserEngine::apply_input(const InputEvent& ev){
         if(tabs.size()>1){
           tabs.erase(tabs.begin()+active_tab);
           if(active_tab >= (int)tabs.size()) active_tab = (int)tabs.size()-1;
+          if(Tab* nt = tab()) if(chromium_mode.load()){
+            if(starts_with(nt->url,"http://")||starts_with(nt->url,"https://")){ std::lock_guard lk(nav_mu); pending_nav = nt->url; }
+            else chromium_hide_pending.store(true);
+          }
           dirty = true;
         }
         return;

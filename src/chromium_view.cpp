@@ -24,8 +24,8 @@ namespace jp {
 namespace {
 
 std::mutex g_mu;
-std::string g_title, g_url;
-bool g_title_new = false, g_url_new = false, g_nav_done = false;
+std::string g_title, g_url, g_hover;
+bool g_title_new = false, g_url_new = false, g_nav_done = false, g_hover_new = false;
 bool g_ready = false;
 
 ICoreWebView2Controller* g_controller = nullptr;
@@ -119,6 +119,38 @@ struct NavHandler : ICoreWebView2NavigationCompletedEventHandler {
   }
 };
 
+struct WebMsgHandler : ICoreWebView2WebMessageReceivedEventHandler {
+  JP_COM_REFS(ICoreWebView2WebMessageReceivedEventHandler)
+  HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) override {
+    LPWSTR json = nullptr;
+    if(args && SUCCEEDED(args->get_WebMessageAsJson(&json)) && json){
+      std::string s = wide_to_utf8(json);
+      CoTaskMemFree(json);
+      std::string href;
+      size_t p = s.find("\"href\"");
+      if(p != std::string::npos){
+        size_t q = s.find(':', p);
+        if(q != std::string::npos){
+          size_t a = s.find('"', q + 1);
+          if(a != std::string::npos){
+            size_t b = s.find('"', a + 1);
+            if(b != std::string::npos) href = s.substr(a + 1, b - a - 1);
+          }
+        }
+      }
+      std::lock_guard lk(g_mu);
+      g_hover = href;
+      g_hover_new = true;
+    }
+    return S_OK;
+  }
+};
+
+struct ScriptHandler : ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler {
+  JP_COM_REFS(ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler)
+  HRESULT STDMETHODCALLTYPE Invoke(HRESULT, LPCWSTR) override { return S_OK; }
+};
+
 HRESULT EnvHandler::Invoke(HRESULT hr, ICoreWebView2Environment* env){
   if(FAILED(hr) || !env) return S_OK;
   auto* h = new ControllerHandler();
@@ -150,11 +182,30 @@ HRESULT ControllerHandler::Invoke(HRESULT hr, ICoreWebView2Controller* c){
 
   ICoreWebView2Settings* st = nullptr;
   if(SUCCEEDED(g_webview->get_Settings(&st)) && st){
-    st->put_AreDefaultContextMenusEnabled(FALSE);
+    st->put_AreDefaultContextMenusEnabled(TRUE);
     st->put_IsStatusBarEnabled(FALSE);
     st->put_AreDevToolsEnabled(TRUE);
     st->Release();
   }
+
+  // Enviar a nuestro shell el enlace bajo el cursor (barra de estado).
+  auto* wh = new WebMsgHandler();
+  EventRegistrationToken wtok{};
+  g_webview->add_WebMessageReceived(wh, &wtok);
+  wh->Release();
+
+  const wchar_t* script =
+    L"document.addEventListener('mouseover',function(e){"
+    L"var a=e.target&&e.target.closest?e.target.closest('a'):null;"
+    L"var h=a?(a.getAttribute('href')||''):'';"
+    L"if(window.chrome&&window.chrome.webview)window.chrome.webview.postMessage({type:'hover',href:h});"
+    L"});"
+    L"document.addEventListener('mouseout',function(e){"
+    L"if(window.chrome&&window.chrome.webview)window.chrome.webview.postMessage({type:'hover',href:''});"
+    L"});";
+  auto* sch = new ScriptHandler();
+  g_webview->AddScriptToExecuteOnDocumentCreated(script, sch);
+  sch->Release();
 
   g_controller->put_IsVisible(FALSE); // se muestra al primer http(s)
   g_ready = true;
@@ -272,6 +323,15 @@ bool chromium_take_nav_done(){
   bool v = g_nav_done;
   g_nav_done = false;
   return v;
+}
+
+
+bool chromium_take_hover(std::string& out){
+  std::lock_guard lk(g_mu);
+  if(!g_hover_new) return false;
+  out = g_hover;
+  g_hover_new = false;
+  return true;
 }
 
 } // namespace jp

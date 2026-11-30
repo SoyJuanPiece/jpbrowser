@@ -24,6 +24,7 @@ void chromium_focus();
 bool chromium_take_title(std::string& out);
 bool chromium_take_url(std::string& out);
 bool chromium_take_nav_done();
+bool chromium_take_hover(std::string& out);
 
 } // namespace jp
 

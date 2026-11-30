@@ -436,6 +436,8 @@ int run_window(BrowserEngine& engine, const std::string& start_url){
       if(have_t || have_u) engine.set_page_meta(have_u ? u : std::string(), have_t ? t : std::string());
       if(chromium_take_nav_done()) engine.set_page_meta(std::string(), std::string());
       if(engine.take_chromium_hide()) chromium_show(false);
+      std::string hv;
+      if(chromium_take_hover(hv)) engine.set_hover_href(hv);
     }
 
     // recoger frame NUEVO si el motor no está ocupado (nunca espera)
