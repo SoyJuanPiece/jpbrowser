@@ -352,6 +352,16 @@ int run_window(BrowserEngine& engine, const std::string& start_url){
                            NULL, NULL, GetModuleHandleA(NULL), NULL);
   if(!g_hwnd) return 1;
 
+  // primera carga síncrona (la ventana aún no existe): frame listo al mostrar
+  engine.resize(kStartW, kStartH);
+  engine.load(start_url.empty() ? "about:start" : start_url);
+  engine.render_if_dirty();
+
+  // La ventana se muestra ANTES de tocar WebView2: inicializarlo puede tardar
+  // cientos de ms (o segundos en un runner de CI) y no debe retrasar el shell.
+  ShowWindow(g_hwnd, SW_SHOW);
+  UpdateWindow(g_hwnd);
+
   // --- motor Chromium (WebView2) ---
   // El chrome (pestañas + barra) lo pinta nuestro motor; la página la pinta
   // Blink en una vista hija. JPB_LEGACY=1 fuerza el motor propio.
@@ -359,7 +369,10 @@ int run_window(BrowserEngine& engine, const std::string& start_url){
   {
     char legacy[8] = {0};
     bool want = GetEnvironmentVariableA("JPB_LEGACY", legacy, sizeof legacy) == 0;
-    if(want && chromium_attach(g_hwnd, 0, g_chrome_h, kStartW, kStartH - g_chrome_h)){
+    RECT cr{};
+    GetClientRect(g_hwnd, &cr);
+    int cw = cr.right, chh = cr.bottom - g_chrome_h;
+    if(want && chromium_attach(g_hwnd, 0, g_chrome_h, cw, chh)){
       g_chromium = true;
       engine.set_chromium_mode(true);
       OutputDebugStringA("JPBrowser: motor Chromium (WebView2) activo\n");
@@ -368,16 +381,8 @@ int run_window(BrowserEngine& engine, const std::string& start_url){
     }
   }
 
-  // primera carga síncrona (la ventana aún no existe): frame listo al mostrar
-  engine.resize(kStartW, kStartH);
-  engine.load(start_url.empty() ? "about:start" : start_url);
-  engine.render_if_dirty();
-
   g_running = true;
   std::thread(worker_loop).detach();
-
-  ShowWindow(g_hwnd, SW_SHOW);
-  UpdateWindow(g_hwnd);
 
   uint64_t ver = 0;
   bool running = true;

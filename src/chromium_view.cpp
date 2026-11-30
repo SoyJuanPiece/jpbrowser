@@ -235,7 +235,7 @@ bool chromium_attach(HWND parent, int x, int y, int w, int h){
   eh->Release();
   if(FAILED(hr)){ if(must_uninit) CoUninitialize(); return false; }
 
-  bool ok = pump_until([]{ return g_ready; }, 8000);
+  bool ok = pump_until([]{ return g_ready; }, 3000);
   if(!ok || !g_ready){ if(must_uninit) CoUninitialize(); return false; }
   return true;
 }
