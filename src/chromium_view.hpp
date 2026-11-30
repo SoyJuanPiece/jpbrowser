@@ -18,6 +18,7 @@ bool chromium_attach(HWND parent, int x, int y, int w, int h);
 void chromium_resize(int x, int y, int w, int h);
 void chromium_navigate(const std::string& url);
 void chromium_show(bool on);
+bool chromium_is_fullscreen();
 void chromium_focus();
 
 // La vista reporta cambios reales (redirecciones, títulos generados por JS).

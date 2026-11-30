@@ -27,6 +27,7 @@ std::mutex g_mu;
 std::string g_title, g_url, g_hover;
 bool g_title_new = false, g_url_new = false, g_nav_done = false, g_hover_new = false;
 bool g_ready = false;
+bool g_fullscreen = false;
 
 ICoreWebView2Controller* g_controller = nullptr;
 ICoreWebView2* g_webview = nullptr;
@@ -151,6 +152,25 @@ struct ScriptHandler : ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompleted
   HRESULT STDMETHODCALLTYPE Invoke(HRESULT, LPCWSTR) override { return S_OK; }
 };
 
+struct FullscreenHandler : ICoreWebView2ContainsFullScreenElementChangedEventHandler {
+  JP_COM_REFS(ICoreWebView2ContainsFullScreenElementChangedEventHandler)
+  HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2* sender, IUnknown*) override {
+    BOOL fs = FALSE;
+    if(sender) sender->get_ContainsFullScreenElement(&fs);
+    g_fullscreen = (fs == TRUE);
+    if(g_controller){
+      if(g_fullscreen){
+        RECT cr; GetClientRect(g_parent, &cr);
+        g_controller->put_Bounds(cr);
+      } else {
+        g_controller->put_Bounds(g_bounds);
+      }
+      g_controller->put_IsVisible(TRUE);
+    }
+    return S_OK;
+  }
+};
+
 HRESULT EnvHandler::Invoke(HRESULT hr, ICoreWebView2Environment* env){
   if(FAILED(hr) || !env) return S_OK;
   auto* h = new ControllerHandler();
@@ -180,11 +200,20 @@ HRESULT ControllerHandler::Invoke(HRESULT hr, ICoreWebView2Controller* c){
   g_webview->add_NavigationCompleted(nh, &tok);
   nh->Release();
 
+  auto* fh = new FullscreenHandler();
+  g_webview->add_ContainsFullScreenElementChanged(fh, &tok);
+  fh->Release();
+
   ICoreWebView2Settings* st = nullptr;
   if(SUCCEEDED(g_webview->get_Settings(&st)) && st){
     st->put_AreDefaultContextMenusEnabled(TRUE);
     st->put_IsStatusBarEnabled(FALSE);
     st->put_AreDevToolsEnabled(TRUE);
+    ICoreWebView2Settings3* st3 = nullptr;
+    if(SUCCEEDED(g_webview->QueryInterface(IID_ICoreWebView2Settings3, (void**)&st3)) && st3){
+      st3->put_AreBrowserAcceleratorKeysEnabled(TRUE);
+      st3->Release();
+    }
     st->Release();
   }
 
@@ -296,6 +325,8 @@ void chromium_show(bool on){
   g_controller->put_IsVisible(on ? TRUE : FALSE);
   if(on) g_controller->put_Bounds(g_bounds);
 }
+
+bool chromium_is_fullscreen(){ return g_fullscreen; }
 
 void chromium_focus(){
   if(!g_controller) return;

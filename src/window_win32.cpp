@@ -218,7 +218,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
       ev.w = (int)LOWORD(lp);
       ev.h = (int)HIWORD(lp);
       enqueue(ev);                 // worker (no el hilo de mensajes) lo aplica
-      if(g_chromium){
+      if(g_chromium && !chromium_is_fullscreen()){
         int h = std::max(0, ev.h - g_chrome_h);
         chromium_resize(0, g_chrome_h, ev.w, h);
       }
