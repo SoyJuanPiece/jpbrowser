@@ -438,6 +438,15 @@ int run_window(BrowserEngine& engine, const std::string& start_url){
       if(engine.take_chromium_hide()) chromium_show(false);
       std::string hv;
       if(chromium_take_hover(hv)) engine.set_hover_href(hv);
+      // find in page
+      if(engine.take_find_changed()) chromium_find(engine.find_query);
+      // sincronizar alto del chrome (find bar) y redimensionar
+      if(!chromium_is_fullscreen() && g_chrome_h != engine.chrome_height()){
+        g_chrome_h = engine.chrome_height();
+        RECT cr; GetClientRect(g_hwnd, &cr);
+        int h = std::max(0, (int)cr.bottom - g_chrome_h);
+        chromium_resize(0, g_chrome_h, (int)cr.right, h);
+      }
     }
 
     // recoger frame NUEVO si el motor no está ocupado (nunca espera)
