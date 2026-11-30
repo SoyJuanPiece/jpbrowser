@@ -330,14 +330,20 @@ preinstalado con Edge.</p>
     url = "about:webview2";
   }
 
-  // Modo Chromium: no descargamos nada aquí; el shell abre la URL en Blink.
-  // (about:/file: siguen renderizándose con nuestro motor, sin red.)
-  if(chromium_mode.load()){
+  // En modo Chromium, al volver a una página interna (about:/file:) hay que
+  // ocultar la vista Blink que estaba encima.
+  if(chromium_mode.load() && !(starts_with(url, "http://") || starts_with(url, "https://"))){
+    chromium_hide_pending.store(true);
+  }
+
+  // Modo Chromium: solo las webs http(s) las pinta Blink; about:/file: las
+  // sigue pintando nuestro motor (pestaña nueva, inicio, etc.).
+  if(chromium_mode.load() && (starts_with(url, "http://") || starts_with(url, "https://"))){
     {
       std::lock_guard lk(nav_mu);
       pending_nav = url;
     }
-    t.loading = true;
+    t.loading = false;
     t.error.clear();
     t.url = url;
     if(push_history){
@@ -433,6 +439,10 @@ preinstalado con Edge.</p>
     layout_tab(t);
     dirty = true;
   }
+}
+
+bool BrowserEngine::take_chromium_hide(){
+  return chromium_hide_pending.exchange(false);
 }
 
 bool BrowserEngine::take_pending_nav(std::string& out){
@@ -975,6 +985,10 @@ void BrowserEngine::apply_input(const InputEvent& ev){
               tabs.erase(tabs.begin()+idx);
               if(active_tab >= (int)tabs.size()) active_tab = (int)tabs.size()-1;
               else if(active_tab > idx) active_tab--;
+              if(Tab* nt = tab()) if(chromium_mode.load()){
+                if(starts_with(nt->url,"http://")||starts_with(nt->url,"https://")){ std::lock_guard lk(nav_mu); pending_nav = nt->url; }
+                else chromium_hide_pending.store(true);
+              }
               dirty = true;
             }
             return;
@@ -983,6 +997,10 @@ void BrowserEngine::apply_input(const InputEvent& ev){
             active_tab = r.id - 1000;
             omnibox_focused = false;
             hover_href.clear();
+            if(Tab* nt = tab()) if(chromium_mode.load()){
+              if(starts_with(nt->url,"http://")||starts_with(nt->url,"https://")){ std::lock_guard lk(nav_mu); pending_nav = nt->url; }
+              else chromium_hide_pending.store(true);
+            }
             dirty = true;
             return;
           }
@@ -1122,6 +1140,10 @@ void BrowserEngine::apply_input(const InputEvent& ev){
       if(ev.ctrl && k=="Tab"){
         active_tab = (active_tab+1) % (int)tabs.size();
         omnibox_focused = false;
+        if(Tab* nt = tab()) if(chromium_mode.load()){
+          if(starts_with(nt->url,"http://")||starts_with(nt->url,"https://")){ std::lock_guard lk(nav_mu); pending_nav = nt->url; }
+          else chromium_hide_pending.store(true);
+        }
         dirty = true;
         return;
       }

@@ -76,6 +76,7 @@ public:
   bool chromium_set() const { return chromium_mode.load(); }
   // URL que el shell debe abrir en la vista Chromium (vacía si no hay).
   bool take_pending_nav(std::string& out);
+  bool take_chromium_hide();
   // La vista Chromium informa título/URL reales (redirecciones, SPA).
   void set_page_meta(const std::string& url, const std::string& title);
   int chrome_height() const { return (int)(tab_bar_h + toolbar_h); }
@@ -93,6 +94,7 @@ private:
   std::atomic<bool> chromium_mode{false};
   std::mutex nav_mu;
   std::string pending_nav;
+  std::atomic<bool> chromium_hide_pending{false};
 
   std::vector<std::unique_ptr<Tab>> tabs;
   int active_tab = 0;
