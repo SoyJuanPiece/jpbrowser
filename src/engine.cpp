@@ -531,7 +531,35 @@ void BrowserEngine::set_page_meta(const std::string& url, const std::string& tit
   if(!t) return;
   bool changed = t->loading;
   t->loading = false;
-  if(!url.empty() && url != t->url){ t->url = url; changed = true; }
+  // Si la pestaña activa no es una web (about:/file:), los metadatos que
+  // llegan tarde desde Blink son de una página anterior: no los aplicamos
+  // o el título/URL de YouTube se pegaba a la pestaña de inicio.
+  bool web_tab = starts_with(t->url, "http://") || starts_with(t->url, "https://");
+  if(!web_tab && !url.empty()){
+    if(changed){ dirty = true; notify_frame(); }
+    return;
+  }
+  if(!url.empty() && url != t->url){
+    // Navegación dentro de la página Blink (clic en un enlace, pushState o
+    // redirección). La registramos en el historial del shell para que
+    // Atrás/Adelante sigan el recorrido real, no solo el de la barra.
+    auto norm = [](std::string u){
+      size_t p = u.find("://");
+      if(p != std::string::npos) u = u.substr(p + 3);
+      while(!u.empty() && u.back() == '/') u.pop_back();
+      return u;
+    };
+    if(!t->history.empty() && norm(t->history.back()) == norm(url)){
+      t->history.back() = url;  // redirección http→https: reemplaza, no apila
+    } else {
+      if(t->hist_idx >= 0 && t->hist_idx < (int)t->history.size()-1)
+        t->history.resize(t->hist_idx+1);
+      t->history.push_back(url);
+      t->hist_idx = (int)t->history.size()-1;
+    }
+    t->url = url;
+    changed = true;
+  }
   if(!title.empty() && title != t->title){ t->title = title; changed = true; }
   if(changed){ dirty = true; notify_frame(); }
 }
@@ -710,7 +738,7 @@ void BrowserEngine::fetch_images(Tab& t){
 void BrowserEngine::layout_tab(Tab& t){
   if(!t.doc){ t.layout.reset(); return; }
   float cw = (float)vw;
-  float ch = (float)(vh - (int)(tab_bar_h + toolbar_h));
+  float ch = (float)(vh - chrome_height());
   auto lr = std::make_unique<LayoutResult>(layout_document(t.doc.get(), t.sheet, cw, ch));
   if(lr->root){
     std::function<void(LayoutBox*)> walk = [&](LayoutBox* b){
@@ -953,7 +981,7 @@ void BrowserEngine::draw_chrome(){
 
 void BrowserEngine::draw_content(){
   Tab* t = tab();
-  int content_y = (int)(tab_bar_h + toolbar_h);
+  int content_y = chrome_height();
   int content_h = vh - content_y - (int)status_h;
 
   // fondo del área de contenido
@@ -1026,7 +1054,7 @@ bool BrowserEngine::render_if_dirty(){
 
 // ======================== input ========================
 bool BrowserEngine::omnibox_hit(float x, float y) const {
-  int ob_x = 118;
+  int ob_x = 140;
   int tb_y = (int)tab_bar_h;
   int ob_y = tb_y + 6, ob_h = (int)toolbar_h - 12;
   int ob_w = vw - ob_x - 16;
@@ -1046,7 +1074,7 @@ void BrowserEngine::update_cursor(float x, float y){
     }
   }
   // contenido: links
-  int content_y = (int)(tab_bar_h + toolbar_h);
+  int content_y = chrome_height();
   if(y >= content_y && tab() && tab()->layout){
     float doc_x = x + tab()->scroll_x;
     float doc_y = y - content_y + tab()->scroll_y;
@@ -1058,7 +1086,7 @@ void BrowserEngine::update_cursor(float x, float y){
 }
 
 void BrowserEngine::apply_input(const InputEvent& ev){
-  int content_y = (int)(tab_bar_h + toolbar_h);
+  int content_y = chrome_height();
 
   switch(ev.type){
     case InputEvent::Resize: {
@@ -1177,6 +1205,7 @@ void BrowserEngine::apply_input(const InputEvent& ev){
           }
           if(r.id == 7001){ // cerrar find
             find_mode = false;
+            if(Tab* ft = tab()) layout_tab(*ft);
             dirty = true;
             return;
           }
@@ -1286,6 +1315,8 @@ void BrowserEngine::apply_input(const InputEvent& ev){
       if(ev.ctrl && (k=="f"||k=="F")){
         find_mode = !find_mode;
         if(find_mode){ find_query.clear(); find_changed = true; }
+        // la barra de búsqueda cambia el alto del área de contenido
+        if(Tab* ft = tab()) layout_tab(*ft);
         dirty = true;
         return;
       }
@@ -1302,6 +1333,7 @@ void BrowserEngine::apply_input(const InputEvent& ev){
       }
       if(find_mode && k=="Escape"){
         find_mode = false;
+        if(Tab* ft = tab()) layout_tab(*ft);
         dirty = true;
         return;
       }
