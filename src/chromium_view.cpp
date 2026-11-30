@@ -16,7 +16,9 @@
 #include <windows.h>
 #include <objbase.h>
 #include <string>
+#include <vector>
 #include <mutex>
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <cstdio>
@@ -31,6 +33,16 @@ std::string g_title, g_url, g_hover;
 bool g_title_new = false, g_url_new = false, g_nav_done = false, g_hover_new = false;
 bool g_ready = false;
 bool g_fullscreen = false;
+
+// ajustes en caliente (los escribe el hilo de UI desde settings.txt)
+std::atomic<bool> g_adblock{true};
+std::atomic<bool> g_dnt{true};
+
+// suspensión
+bool g_suspended = false;
+std::string g_last_url;   // última URL http(s) real de la vista
+std::wstring g_resume_url;
+std::vector<std::wstring> g_extensions;
 
 ICoreWebView2Controller* g_controller = nullptr;
 ICoreWebView2* g_webview = nullptr;
@@ -67,12 +79,7 @@ bool host_matches(const std::string& host, const char* dom){
 }
 
 bool is_blocked(const std::string& url){
-  static const bool enabled = []{
-    char b[8] = {0};
-    DWORD n = GetEnvironmentVariableA("JPBROWSER_ADBLOCK", b, 8);
-    return !(n > 0 && b[0] == '0');
-  }();
-  if(!enabled) return false;
+  if(!g_adblock.load()) return false;
   static const char* const kBlock[] = {
     "doubleclick.net","googlesyndication.com","google-analytics.com",
     "googletagmanager.com","googleadservices.com","adservice.google.com",
@@ -133,6 +140,68 @@ void log_blocked(const std::string& url){
     return r;                                                                           \
   }
 
+// Opciones del entorno: lo único que necesitamos es habilitar extensiones
+// (ICoreWebView2EnvironmentOptions6). Se implementa a mano porque WRL es
+// solo de MSVC y el proyecto compila con MinGW-w64.
+struct EnvOptions : ICoreWebView2EnvironmentOptions, ICoreWebView2EnvironmentOptions6 {
+  ULONG refs = 1;
+  std::wstring args;
+  bool extensions = false;
+
+  // El objeto es único por proceso y vive para siempre: Release no libera
+  // memoria, así WebView2 nunca puede quedarse con un puntero colgando.
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+    if(!ppv) return E_POINTER;
+    if(riid == IID_IUnknown || riid == IID_ICoreWebView2EnvironmentOptions)
+      *ppv = static_cast<ICoreWebView2EnvironmentOptions*>(this);
+    else if(riid == IID_ICoreWebView2EnvironmentOptions6)
+      *ppv = static_cast<ICoreWebView2EnvironmentOptions6*>(this);
+    else { *ppv = nullptr; return E_NOINTERFACE; }
+    AddRef();
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+  ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+
+  static HRESULT dup(const std::wstring& s, LPWSTR* out){
+    if(!out) return E_POINTER;
+    size_t n = s.size() + 1;
+    auto p = (LPWSTR)CoTaskMemAlloc(n * sizeof(wchar_t));
+    if(!p) return E_OUTOFMEMORY;
+    memcpy(p, s.c_str(), n * sizeof(wchar_t));
+    *out = p;
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR* v) override { return dup(args, v); }
+  HRESULT STDMETHODCALLTYPE put_AdditionalBrowserArguments(LPCWSTR v) override {
+    args = v ? v : L"";
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_Language(LPWSTR* v) override { return dup(L"es", v); }
+  HRESULT STDMETHODCALLTYPE put_Language(LPCWSTR) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE get_TargetCompatibleBrowserVersion(LPWSTR* v) override {
+    return dup(L"1.0.622.22", v);   // la versión GA de WebView2: compat. máxima
+  }
+  HRESULT STDMETHODCALLTYPE put_TargetCompatibleBrowserVersion(LPCWSTR) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE get_AllowSingleSignOnUsingOSPrimaryAccount(BOOL* v) override {
+    if(!v) return E_POINTER;
+    *v = FALSE;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_AllowSingleSignOnUsingOSPrimaryAccount(BOOL) override { return S_OK; }
+
+  HRESULT STDMETHODCALLTYPE get_AreBrowserExtensionsEnabled(BOOL* v) override {
+    if(!v) return E_POINTER;
+    *v = extensions ? TRUE : FALSE;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_AreBrowserExtensionsEnabled(BOOL v) override {
+    extensions = (v == TRUE);
+    return S_OK;
+  }
+};
+
 struct EnvHandler : ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler {
   JP_COM_REFS(ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler)
   HRESULT STDMETHODCALLTYPE Invoke(HRESULT, ICoreWebView2Environment* env) override;
@@ -141,6 +210,78 @@ struct EnvHandler : ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler {
 // La creación del controller necesita el HWND padre y el rectángulo.
 HWND g_parent = nullptr;
 RECT g_bounds{0, 0, 0, 0};
+
+// Los atajos del shell (Ctrl+L/T/W/F/R/D, Ctrl+Tab, F5, Alt+flechas) tienen
+// que funcionar con la página enfocada: si no, WebView2 se los comía.
+struct AccelHandler : ICoreWebView2AcceleratorKeyPressedEventHandler {
+  JP_COM_REFS(ICoreWebView2AcceleratorKeyPressedEventHandler)
+  HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2Controller*,
+                                   ICoreWebView2AcceleratorKeyPressedEventArgs* args) override {
+    if(!args || !g_parent) return S_OK;
+    COREWEBVIEW2_KEY_EVENT_KIND kind;
+    if(FAILED(args->get_KeyEventKind(&kind))) return S_OK;
+    if(kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN &&
+       kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN) return S_OK;
+    UINT vk = 0;
+    if(FAILED(args->get_VirtualKey(&vk))) return S_OK;
+    bool ctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    bool shift = (GetKeyState(VK_SHIFT)   & 0x8000) != 0;
+    bool alt   = (GetKeyState(VK_MENU)    & 0x8000) != 0;
+    (void)shift;
+    bool ours = false;
+    if(ctrl && !alt && (vk=='L'||vk=='T'||vk=='W'||vk=='F'||vk=='R'||vk=='D'||vk==VK_TAB)) ours = true;
+    if(!ctrl && !alt && vk == VK_F5) ours = true;
+    if(alt && (vk == VK_LEFT || vk == VK_RIGHT)) ours = true;
+    if(!ours) return S_OK;
+    args->put_Handled(TRUE);
+    SetFocus(g_parent);
+    PostMessageA(g_parent, WM_KEYDOWN, (WPARAM)vk, 0);
+    PostMessageA(g_parent, WM_KEYUP, (WPARAM)vk, 0);
+    return S_OK;
+  }
+};
+
+struct SuspendHandler : ICoreWebView2TrySuspendCompletedHandler {
+  JP_COM_REFS(ICoreWebView2TrySuspendCompletedHandler)
+  HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, BOOL ok) override {
+    if(FAILED(hr) || !ok) OutputDebugStringA("JPBrowser: no se pudo suspender la vista\n");
+    return S_OK;
+  }
+};
+
+struct ClearHandler : ICoreWebView2ClearBrowsingDataCompletedHandler {
+  JP_COM_REFS(ICoreWebView2ClearBrowsingDataCompletedHandler)
+  HRESULT STDMETHODCALLTYPE Invoke(HRESULT) override { return S_OK; }
+};
+
+struct ExtHandler : ICoreWebView2ProfileAddBrowserExtensionCompletedHandler {
+  JP_COM_REFS(ICoreWebView2ProfileAddBrowserExtensionCompletedHandler)
+  HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2BrowserExtension*) override {
+    if(FAILED(hr)) OutputDebugStringA("JPBrowser: extensión rechazada\n");
+    return S_OK;
+  }
+};
+
+// %APPDATA%\JPBrowser\extensions\<carpeta con manifest.json>
+std::vector<std::wstring> scan_extensions(){
+  std::vector<std::wstring> out;
+  wchar_t appdata[MAX_PATH] = {0};
+  if(GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH) == 0) return out;
+  std::wstring dir = std::wstring(appdata) + L"\\JPBrowser\\extensions";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  WIN32_FIND_DATAW fd{};
+  HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+  if(h == INVALID_HANDLE_VALUE) return out;
+  do {
+    if(!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+    if(wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+    std::wstring p = dir + L"\\" + fd.cFileName;
+    if(GetFileAttributesW((p + L"\\manifest.json").c_str()) != INVALID_FILE_ATTRIBUTES)
+      out.push_back(p);
+  } while(FindNextFileW(h, &fd));
+  FindClose(h);
+  return out;
+}
 
 struct ControllerHandler : ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
   JP_COM_REFS(ICoreWebView2CreateCoreWebView2ControllerCompletedHandler)
@@ -166,10 +307,15 @@ struct SourceHandler : ICoreWebView2SourceChangedEventHandler {
   HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2* sender, ICoreWebView2SourceChangedEventArgs*) override {
     LPWSTR u = nullptr;
     if(sender && SUCCEEDED(sender->get_Source(&u)) && u){
-      std::lock_guard lk(g_mu);
-      g_url = wide_to_utf8(u);
-      g_url_new = true;
+      std::string s = wide_to_utf8(u);
       CoTaskMemFree(u);
+      // Solo webs: el about:blank del descarte no debe aparecer en la barra ni
+      // ensuciar el historial del shell.
+      if(s.rfind("http", 0) != 0) return S_OK;
+      std::lock_guard lk(g_mu);
+      g_url = s;
+      g_url_new = true;
+      g_last_url = s;
     }
     return S_OK;
   }
@@ -189,6 +335,15 @@ struct ResourceHandler : ICoreWebView2WebResourceRequestedEventHandler {
   HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) override {
     ICoreWebView2WebResourceRequest* req = nullptr;
     if(args && SUCCEEDED(args->get_Request(&req)) && req){
+      // privacidad: DNT + Sec-GPC en todas las peticiones
+      if(g_dnt.load()){
+        ICoreWebView2HttpRequestHeaders* hdrs = nullptr;
+        if(SUCCEEDED(req->get_Headers(&hdrs)) && hdrs){
+          hdrs->SetHeader(L"DNT", L"1");
+          hdrs->SetHeader(L"Sec-GPC", L"1");
+          hdrs->Release();
+        }
+      }
       LPWSTR uri = nullptr;
       if(SUCCEEDED(req->get_Uri(&uri)) && uri){
         std::string u = wide_to_utf8(uri);
@@ -332,6 +487,32 @@ HRESULT ControllerHandler::Invoke(HRESULT hr, ICoreWebView2Controller* c){
   g_webview->AddScriptToExecuteOnDocumentCreated(script, sch);
   sch->Release();
 
+  // atajos del shell con la página enfocada
+  auto* ah = new AccelHandler();
+  g_controller->add_AcceleratorKeyPressed(ah, &tok);
+  ah->Release();
+
+  // extensiones desempaquetadas (si el entorno las habilitó)
+  if(!g_extensions.empty()){
+    ICoreWebView2_13* w13 = nullptr;
+    if(SUCCEEDED(g_webview->QueryInterface(IID_ICoreWebView2_13, (void**)&w13)) && w13){
+      ICoreWebView2Profile* prof = nullptr;
+      if(SUCCEEDED(w13->get_Profile(&prof)) && prof){
+        ICoreWebView2Profile7* p7 = nullptr;
+        if(SUCCEEDED(prof->QueryInterface(IID_ICoreWebView2Profile7, (void**)&p7)) && p7){
+          for(auto& p : g_extensions){
+            auto* eh2 = new ExtHandler();
+            p7->AddBrowserExtension(p.c_str(), eh2);
+            eh2->Release();
+          }
+          p7->Release();
+        }
+        prof->Release();
+      }
+      w13->Release();
+    }
+  }
+
   g_controller->put_IsVisible(FALSE); // se muestra al primer http(s)
   g_ready = true;
   return S_OK;
@@ -394,9 +575,25 @@ bool chromium_attach(HWND parent, int x, int y, int w, int h){
     CreateDirectoryW(user_data.c_str(), nullptr);
   }
 
+  // extensiones desempaquetadas: solo si hay carpetas con manifest.json
+  g_extensions = scan_extensions();
+
+  // ICoreWebView2EnvironmentOptions6 habilita las extensiones. Si el runtime
+  // es antiguo y rechaza las opciones, se reintenta sin ellas: arrancar manda.
+  EnvOptions* opts = new EnvOptions();
+  opts->extensions = !g_extensions.empty();
+
   auto* eh = new EnvHandler();
-  HRESULT hr = create(nullptr, user_data.empty() ? nullptr : user_data.c_str(), nullptr, eh);
+  HRESULT hr = create(nullptr, user_data.empty() ? nullptr : user_data.c_str(), opts, eh);
   eh->Release();
+  if(FAILED(hr)){
+    if(!g_extensions.empty())
+      OutputDebugStringA("JPBrowser: el runtime no acepta extensiones; se omiten\n");
+    g_extensions.clear();
+    auto* eh2 = new EnvHandler();
+    hr = create(nullptr, user_data.empty() ? nullptr : user_data.c_str(), nullptr, eh2);
+    eh2->Release();
+  }
   if(FAILED(hr)){ if(must_uninit) CoUninitialize(); return false; }
 
   bool ok = pump_until([]{ return g_ready; }, 3000);
@@ -412,6 +609,7 @@ void chromium_resize(int x, int y, int w, int h){
 
 void chromium_navigate(const std::string& url){
   if(!g_webview || url.empty()) return;
+  g_last_url = url;              // para poder recargarla tras suspender
   std::wstring w = utf8_to_wide(url);
   g_webview->Navigate(w.c_str());
 }
@@ -422,7 +620,7 @@ void chromium_show(bool on){
   if(on) g_controller->put_Bounds(g_bounds);
 }
 
-void chromium_find(const std::string& query){
+void chromium_find(const std::string& query, bool backwards){
   if(!g_webview || query.empty()) return;
   std::string esc;
   for(char c : query){
@@ -431,7 +629,8 @@ void chromium_find(const std::string& query){
     else if(c == '\n') esc += "\\n";
     else esc += c;
   }
-  std::string script = "try{ window.find('" + esc + "', false, false, true, false, false, false); }catch(e){}";
+  std::string script = "try{ window.find('" + esc + "', false, " +
+    (backwards ? "true" : "false") + ", true, false, false, false); }catch(e){}";
   std::wstring w(script.begin(), script.end());
   g_webview->ExecuteScript(w.c_str(), nullptr);
 }
@@ -473,6 +672,68 @@ bool chromium_take_hover(std::string& out){
   out = g_hover;
   g_hover_new = false;
   return true;
+}
+
+bool chromium_is_ready(){ return g_ready; }
+
+// ---- ajustes en caliente (no necesitan recrear la vista) ----
+void chromium_set_adblock(bool on){ g_adblock.store(on); }
+void chromium_set_dnt(bool on){ g_dnt.store(on); }
+
+void chromium_clear_data(){
+  if(!g_webview) return;
+  ICoreWebView2_13* w13 = nullptr;
+  if(FAILED(g_webview->QueryInterface(IID_ICoreWebView2_13, (void**)&w13)) || !w13) return;
+  ICoreWebView2Profile* prof = nullptr;
+  if(SUCCEEDED(w13->get_Profile(&prof)) && prof){
+    ICoreWebView2Profile2* p2 = nullptr;
+    if(SUCCEEDED(prof->QueryInterface(IID_ICoreWebView2Profile2, (void**)&p2)) && p2){
+      COREWEBVIEW2_BROWSING_DATA_KINDS kinds = (COREWEBVIEW2_BROWSING_DATA_KINDS)(
+        COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_DOM_STORAGE |
+        COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES |
+        COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE |
+        COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE |
+        COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY |
+        COREWEBVIEW2_BROWSING_DATA_KINDS_DOWNLOAD_HISTORY);
+      auto* h = new ClearHandler();
+      p2->ClearBrowsingData(kinds, h);
+      h->Release();
+      p2->Release();
+    }
+    prof->Release();
+  }
+  w13->Release();
+}
+
+// ---- suspensión ----
+// Al minimizar: la página se reemplaza por about:blank, se oculta la vista y
+// se le pide a WebView2 que suspenda su proceso. Al restaurar se recarga.
+bool chromium_discard(){
+  if(!g_ready || !g_webview || !g_controller) return false;
+  if(g_suspended || g_fullscreen || g_last_url.empty()) return false;
+  ICoreWebView2_3* w3 = nullptr;
+  if(FAILED(g_webview->QueryInterface(IID_ICoreWebView2_3, (void**)&w3)) || !w3) return false;
+  g_resume_url = utf8_to_wide(g_last_url);
+  g_webview->Navigate(L"about:blank");
+  g_controller->put_IsVisible(FALSE);
+  auto* h = new SuspendHandler();
+  w3->TrySuspend(h);
+  h->Release();
+  w3->Release();
+  g_suspended = true;
+  return true;
+}
+
+void chromium_wake(){
+  if(!g_suspended || !g_webview) return;
+  ICoreWebView2_3* w3 = nullptr;
+  if(SUCCEEDED(g_webview->QueryInterface(IID_ICoreWebView2_3, (void**)&w3)) && w3){
+    w3->Resume();
+    w3->Release();
+  }
+  g_suspended = false;
+  if(!g_resume_url.empty()) g_webview->Navigate(g_resume_url.c_str());
+  if(g_controller) g_controller->put_IsVisible(TRUE);
 }
 
 } // namespace jp

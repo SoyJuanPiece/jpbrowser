@@ -22,8 +22,10 @@ Navegador con shell propio en C++20 y ventana nativa Win32. Para `about:`, `file
 | Shell | ventana Win32 nativa (DPI-aware, sin consola), icono propio, título de página |
 | Chromium | vista WebView2 embebida para `http(s)`: YouTube/GitHub como Chrome, menú contextual, pantalla completa, zoom e imprimir |
 | Marcadores | barra persistente (`%APPDATA%\JPBrowser\bookmarks.txt`), `Ctrl+D`, clic para navegar |
-| Buscar | `Ctrl+F` con barra de búsqueda en la página (`window.find`) |
-| Privacidad | bloqueador de anuncios/trackers de terceros por defecto (red) |
+| Buscar | `Ctrl+F` con barra de búsqueda en la página (`window.find`), `Enter`/`Shift+Enter` para siguiente/anterior |
+| Privacidad | bloqueador de anuncios/trackers de terceros por defecto (red), `DNT` + `Sec-GPC`, borrado de datos |
+| Ajustes | página interna `about:settings` (engranaje de la barra), persistida en `settings.txt` |
+| Extensiones | extensiones desempaquetadas de Chrome/Edge desde `%APPDATA%\JPBrowser\extensions` |
 | Extras | modo servidor web, render a PNG por CLI, instalador para Windows |
 
 ## Eficiencia
@@ -40,7 +42,37 @@ Es comparable a cualquier navegador basado en Chromium: el coste lo pone el
 motor Blink, no el shell. La ventaja no es consumir poco, sino **consumir lo
 mismo que Chrome cargando lo mismo, pero sin trackers y con nuestra UI**.
 
-Desactivar el bloqueador (para depurar): `set JPBROWSER_ADBLOCK=0`.
+Para bajar ese piso, JPBrowser **suspende la vista Chromium** cuando la ventana
+lleva un rato minimizada: la página se sustituye por `about:blank`, se oculta
+la vista y se pide a WebView2 que suspenda su proceso; al restaurar se
+recarga la misma URL. El tiempo se elige en Ajustes (1/5/10 minutos o nunca,
+5 por defecto).
+
+El bloqueador se activa y desactiva en `about:settings` (antes, `set
+JPBROWSER_ADBLOCK=0`).
+
+## Ajustes
+
+`about:settings` (o el engranaje a la derecha de la barra) es una página del
+motor propio: sin formularios, cada opción es un enlace `about:settings?...`
+que aplica el cambio al instante y lo guarda en `settings.txt`
+(`%APPDATA%\JPBrowser` o `~/.config/jpbrowser`).
+
+| Sección | Opciones |
+|---|---|
+| Privacidad | bloqueador de anuncios on/off, `DNT`+`Sec-GPC` on/off, borrar caché/cookies/historial |
+| Rendimiento | suspender páginas inactivas: 1 min, 5 min, 10 min o nunca |
+| Extensiones | ruta de la carpeta y cómo cargar una extensión desempaquetada |
+
+Los cambios de privacidad se aplican en caliente (sin reiniciar): el hilo de
+UI compara los ajustes y actualiza los handlers de WebView2.
+
+### Extensiones
+
+Copiá la carpeta de la extensión (la que contiene `manifest.json`) dentro de
+`%APPDATA%\JPBrowser\extensions` y reiniciá. Se cargan todas las que haya. Si
+el runtime de WebView2 instalado es antiguo y no soporta extensiones, JPBrowser
+arranca igual sin ellas (lo avisa en el log de depuración).
 
 ## Compilar
 
@@ -77,12 +109,15 @@ En Windows, sin argumentos abre directamente la ventana nativa; con `--puerto` a
 
 | Tecla | Acción |
 |---|---|
-| `Ctrl+L` | enfocar la barra de direcciones |
+| `Ctrl+L` | enfocar la barra de direcciones (selecciona todo) |
 | `Ctrl+T` / `Ctrl+W` | nueva pestaña / cerrar pestaña |
 | `Ctrl+R`, `F5` | recargar |
 | `Alt+←` / `Alt+→` | atrás / adelante |
-| `Ctrl+Tab` | siguiente pestaña |
-| `Esc` | salir del omnibox |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | siguiente / anterior pestaña |
+| `Ctrl+A` | seleccionar toda la barra |
+| `Ctrl+F` | buscar en la página |
+| `Ctrl+D` | añadir marcador |
+| `Esc` | salir del omnibox o cerrar la búsqueda |
 | `↑` `↓` `PgUp` `PgDn` `Home` `End` | scroll |
 
 En el omnibox: `github.com` navega, `github` va a `github.com` y una frase busca en DuckDuckGo.
