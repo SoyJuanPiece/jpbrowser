@@ -282,6 +282,28 @@ void BrowserEngine::navigate(Tab& t, const std::string& raw_url, bool push_histo
   if(!starts_with(url, "http://") && !starts_with(url, "https://")){
     url = "https://" + url;
   }
+
+  // Modo Chromium: no descargamos nada aquí; el shell abre la URL en Blink.
+  // (about:/file: siguen renderizándose con nuestro motor, sin red.)
+  if(chromium_mode.load()){
+    {
+      std::lock_guard lk(nav_mu);
+      pending_nav = url;
+    }
+    t.loading = true;
+    t.error.clear();
+    t.url = url;
+    if(push_history){
+      if(t.hist_idx >= 0 && t.hist_idx < (int)t.history.size()-1)
+        t.history.resize(t.hist_idx+1);
+      t.history.push_back(url);
+      t.hist_idx = (int)t.history.size()-1;
+    }
+    dirty = true;
+    notify_frame();
+    return;
+  }
+
   t.loading = true;
   t.error.clear();
   t.url = url;
@@ -364,6 +386,25 @@ void BrowserEngine::navigate(Tab& t, const std::string& raw_url, bool push_histo
     layout_tab(t);
     dirty = true;
   }
+}
+
+bool BrowserEngine::take_pending_nav(std::string& out){
+  std::lock_guard lk(nav_mu);
+  if(pending_nav.empty()) return false;
+  out = std::move(pending_nav);
+  pending_nav.clear();
+  return true;
+}
+
+void BrowserEngine::set_page_meta(const std::string& url, const std::string& title){
+  std::lock_guard lk(mu);
+  Tab* t = tab();
+  if(!t) return;
+  bool changed = t->loading;
+  t->loading = false;
+  if(!url.empty() && url != t->url){ t->url = url; changed = true; }
+  if(!title.empty() && title != t->title){ t->title = title; changed = true; }
+  if(changed){ dirty = true; notify_frame(); }
 }
 
 void BrowserEngine::resize(int w, int h){

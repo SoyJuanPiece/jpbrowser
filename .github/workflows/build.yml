@@ -163,7 +163,7 @@ jobs:
       - name: Empaquetar portátil (zip)
         shell: pwsh
         run: |
-          Compress-Archive -Force -Path jpbrowser.exe -DestinationPath JPBrowser-portable-win64.zip
+          Compress-Archive -Force -Path jpbrowser.exe,WebView2Loader.dll -DestinationPath JPBrowser-portable-win64.zip
 
       - name: Compilar instalador (Inno Setup)
         shell: pwsh

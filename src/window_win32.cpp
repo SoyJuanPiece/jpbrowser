@@ -26,6 +26,7 @@
 #include <cstring>
 #include "engine.hpp"
 #include "window.hpp"
+#include "chromium_view.hpp"
 
 namespace jp {
 
@@ -48,6 +49,8 @@ HCURSOR g_cur = nullptr;
 std::string g_cursor_name = "default";
 std::string g_last_title;
 bool g_probe = false;   // JPB_PROBE: título diagnóstico para CI
+bool g_chromium = false; // motor Blink (WebView2) bajo el chrome propio
+int g_chrome_h = 76;     // alto de pestañas + barra (se recalcula al arrancar)
 
 constexpr int kStartW = 1280;
 constexpr int kStartH = 900;
@@ -215,8 +218,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
       ev.w = (int)LOWORD(lp);
       ev.h = (int)HIWORD(lp);
       enqueue(ev);                 // worker (no el hilo de mensajes) lo aplica
+      if(g_chromium){
+        int h = std::max(0, ev.h - g_chrome_h);
+        chromium_resize(0, g_chrome_h, ev.w, h);
+      }
       return 0;
     }
+
 
     case WM_PAINT:
       paint(hwnd);                 // solo dibuja el caché local: nunca bloquea
@@ -242,6 +250,9 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp){
       ev.button = (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) ? 0 :
                   (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP) ? 1 : 2;
       enqueue(ev);
+      // Un clic en el chrome (pestañas/barra) devuelve el teclado al shell;
+      // si no, seguía escribiendo la página de Blink (no se podía teclear URL).
+      if(g_chromium && ev.y < (float)g_chrome_h) SetFocus(hwnd);
       return 0;
     }
 
@@ -341,6 +352,22 @@ int run_window(BrowserEngine& engine, const std::string& start_url){
                            NULL, NULL, GetModuleHandleA(NULL), NULL);
   if(!g_hwnd) return 1;
 
+  // --- motor Chromium (WebView2) ---
+  // El chrome (pestañas + barra) lo pinta nuestro motor; la página la pinta
+  // Blink en una vista hija. JPB_LEGACY=1 fuerza el motor propio.
+  g_chrome_h = engine.chrome_height();
+  {
+    char legacy[8] = {0};
+    bool want = GetEnvironmentVariableA("JPB_LEGACY", legacy, sizeof legacy) == 0;
+    if(want && chromium_attach(g_hwnd, 0, g_chrome_h, kStartW, kStartH - g_chrome_h)){
+      g_chromium = true;
+      engine.set_chromium_mode(true);
+      OutputDebugStringA("JPBrowser: motor Chromium (WebView2) activo\n");
+    } else {
+      OutputDebugStringA("JPBrowser: WebView2 no disponible; motor propio\n");
+    }
+  }
+
   // primera carga síncrona (la ventana aún no existe): frame listo al mostrar
   engine.resize(kStartW, kStartH);
   engine.load(start_url.empty() ? "about:start" : start_url);
@@ -388,6 +415,21 @@ int run_window(BrowserEngine& engine, const std::string& start_url){
         int an = WideCharToMultiByte(CP_ACP, 0, wt.c_str(), -1, acp, (int)sizeof acp, NULL, NULL);
         if(an > 0) SetWindowTextA(g_hwnd, acp);
       }
+    }
+
+    // --- navegación pendiente desde el shell → vista Chromium ---
+    if(g_chromium){
+      std::string nav;
+      if(engine.take_pending_nav(nav)){
+        chromium_show(true);
+        chromium_navigate(nav);
+        chromium_focus();
+      }
+      std::string t, u;
+      bool have_t = chromium_take_title(t);
+      bool have_u = chromium_take_url(u);
+      if(have_t || have_u) engine.set_page_meta(have_u ? u : std::string(), have_t ? t : std::string());
+      if(chromium_take_nav_done()) engine.set_page_meta(std::string(), std::string());
     }
 
     // recoger frame NUEVO si el motor no está ocupado (nunca espera)
