@@ -3,7 +3,7 @@
 ; Salida: dist\JPBrowser-Setup-win64.exe
 
 #define MyAppName "JPBrowser"
-#define MyAppVersion "0.1.7"
+#define MyAppVersion "0.2.0"
 #define MyAppPublisher "JPBrowser Project"
 #define MyAppExeName "jpbrowser.exe"
 
@@ -34,6 +34,8 @@ Name: "desktopicon"; Description: "Crear un icono en el escritorio"; GroupDescri
 [Files]
 ; exe portátil autocontenido (estático): único archivo necesario
 Source: "..\jpbrowser.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Cargador del motor Chromium (WebView2). El runtime lo trae Windows 10/11.
+Source: "..\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

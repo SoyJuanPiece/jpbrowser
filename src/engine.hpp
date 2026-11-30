@@ -4,6 +4,7 @@
 #include <vector>
 #include <memory>
 #include <mutex>
+#include <atomic>
 #include "canvas.hpp"
 #include "layout.hpp"
 #include "html.hpp"
@@ -67,6 +68,18 @@ public:
   void wait_dirty(uint64_t since, int timeout_ms); // para long-poll
   void notify_frame();
 
+  // --- modo Chromium (WebView2 en Windows) ---
+  // El shell sigue siendo nuestro (pestañas, barra, historial, about:start);
+  // las webs http(s) las pinta Blink, el motor de Edge/Chrome, dentro de una
+  // vista hija. Así YouTube/GitHub se ven igual que en Chrome sin perder la UI.
+  void set_chromium_mode(bool on){ chromium_mode.store(on); }
+  bool chromium_set() const { return chromium_mode.load(); }
+  // URL que el shell debe abrir en la vista Chromium (vacía si no hay).
+  bool take_pending_nav(std::string& out);
+  // La vista Chromium informa título/URL reales (redirecciones, SPA).
+  void set_page_meta(const std::string& url, const std::string& title);
+  int chrome_height() const { return (int)(tab_bar_h + toolbar_h); }
+
   std::string debug_info() const;
 
 private:
@@ -76,6 +89,10 @@ private:
   uint64_t version = 0;
   bool dirty = true;
   std::string cursor_state = "default";
+
+  std::atomic<bool> chromium_mode{false};
+  std::mutex nav_mu;
+  std::string pending_nav;
 
   std::vector<std::unique_ptr<Tab>> tabs;
   int active_tab = 0;
