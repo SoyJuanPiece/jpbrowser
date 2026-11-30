@@ -222,6 +222,22 @@ jobs:
           } else {
             throw "WebView2 no se inicializó: se usó el motor propio"
           }
+          $alog = Join-Path $env:LOCALAPPDATA 'JPBrowser\adblock.log'
+          if (Test-Path $alog) {
+            $nblk = (Get-Content $alog | Measure-Object -Line).Lines
+            Step "bloqueador: $nblk peticiones bloqueadas"
+            if ($nblk -gt 0) { Step "adblock activo ✓" }
+          } else {
+            Step "bloqueador: sin registros (YouTube puede no haber pedido trackers)"
+          }
+          $self = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
+          $wv = Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue
+          $sum = 0
+          if ($self) { $sum += $self.WorkingSet64 }
+          if ($wv) { $sum += ($wv | Measure-Object WorkingSet64 -Sum).Sum }
+          $count = 0; if ($wv) { $count = @($wv).Count }
+          $totalMB = [math]::Round($sum / 1MB, 1)
+          Step "memoria: $totalMB MB con YouTube en 1 pestaña (shell + $count procesos WebView2)"
           Stop-Process -Id $p.Id -Force
 
       - name: Subir captura del motor Chromium
