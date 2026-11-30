@@ -1,10 +1,12 @@
 # JPBrowser
 
-Navegador web escrito desde cero en C++20: parser HTML, motor CSS, layout, rasterizado de fuentes, red y una ventana nativa Win32. **No usa Chromium, WebKit, Gecko ni ninguna librería de navegador.**
+Navegador con shell propio en C++20 y ventana nativa Win32. Para `about:`, `file:` y `--dump` usa un **motor propio** (parser HTML, CSS, layout, fuentes, red). Para webs `http(s)` reales embebe **WebView2** (el motor Blink/Chromium de Edge) bajo el mismo shell: pestañas, barra, marcadores y atajos siguen siendo nuestros.
 
 ```
-~10 000 líneas de C++ · sin dependencias de navegador · OpenSSL solo para TLS
+~11 000 líneas de C++ · shell propio · WebView2 solo para http(s) · OpenSSL para TLS del motor propio
 ```
+
+**Propuesta:** compatibilidad de Chromium (YouTube, GitHub… cargan como en Chrome) con menos ruido: **bloqueador de anuncios/trackers activado por defecto** y una UI propia ligera.
 
 ## Qué incluye
 
@@ -18,7 +20,27 @@ Navegador web escrito desde cero en C++20: parser HTML, motor CSS, layout, raste
 | Red | HTTP/1.1 y HTTPS (OpenSSL), redirects, gzip/deflate, detección de charset |
 | Navegador | pestañas, historial atrás/adelante, omnibox (URL o búsqueda), recarga, barra de estado, enlaces clicables |
 | Shell | ventana Win32 nativa (DPI-aware, sin consola), icono propio, título de página |
+| Chromium | vista WebView2 embebida para `http(s)`: YouTube/GitHub como Chrome, menú contextual, pantalla completa, zoom e imprimir |
+| Marcadores | barra persistente (`%APPDATA%\JPBrowser\bookmarks.txt`), `Ctrl+D`, clic para navegar |
+| Buscar | `Ctrl+F` con barra de búsqueda en la página (`window.find`) |
+| Privacidad | bloqueador de anuncios/trackers de terceros por defecto (red) |
 | Extras | modo servidor web, render a PNG por CLI, instalador para Windows |
+
+## Eficiencia
+
+Con el bloqueador activo se recortan peticiones de terceros (publicidad y
+seguimiento), lo que reduce CPU y tiempo de carga además de la privacidad.
+Medición real en CI (Windows, YouTube en 1 pestaña):
+
+```
+~545 MB  ·  shell + 7 procesos WebView2
+```
+
+Es comparable a cualquier navegador basado en Chromium: el coste lo pone el
+motor Blink, no el shell. La ventaja no es consumir poco, sino **consumir lo
+mismo que Chrome cargando lo mismo, pero sin trackers y con nuestra UI**.
+
+Desactivar el bloqueador (para depurar): `set JPBROWSER_ADBLOCK=0`.
 
 ## Compilar
 
@@ -94,8 +116,9 @@ installer/         Inno Setup + helpers del smoke test
 
 ## Límites conocidos
 
-- No hay JavaScript.
-- Fuentes: TTFs con tablas `glyf`; las CFF/OTF se omiten.
-- CSS parcial: sin grid, sin `position: sticky`, sin transformaciones ni gradientes (se usa el color de fondo).
-- Solo hay shell nativo en Windows; en Linux/macOS se usa el modo servidor (`--puerto`).
+- El motor propio no ejecuta JavaScript; por eso `http(s)` va por WebView2.
+- WebView2 solo existe en Windows (requiere el runtime de Edge; el instalador lo instala si falta).
+- Fuentes del motor propio: TTFs con tablas `glyf`; las CFF/OTF se omiten.
+- CSS del motor propio parcial: sin grid, sin `position: sticky`, sin transformaciones ni gradientes.
+- El bloqueador usa una lista de dominios conocida, no listas tipo EasyList.
 - Sin licencia definida (todavía).

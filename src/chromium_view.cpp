@@ -17,6 +17,9 @@
 #include <objbase.h>
 #include <string>
 #include <mutex>
+#include <cctype>
+#include <cstring>
+#include <cstdio>
 #include "chromium_view.hpp"
 #include "WebView2.h"
 
@@ -31,6 +34,7 @@ bool g_fullscreen = false;
 
 ICoreWebView2Controller* g_controller = nullptr;
 ICoreWebView2* g_webview = nullptr;
+ICoreWebView2Environment* g_env = nullptr;
 HMODULE g_loader = nullptr;
 
 std::string wide_to_utf8(const wchar_t* s){
@@ -49,6 +53,66 @@ std::wstring utf8_to_wide(const std::string& s){
   MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), n);
   if(!out.empty() && out.back() == L'\0') out.pop_back();
   return out;
+}
+
+// ---- bloqueo de anuncios y trackers (privacidad + eficiencia) ----
+// Bloquea peticiones de dominios de publicidad/seguimiento de terceros.
+// No toca el dominio del sitio, así que no rompe la navegación normal.
+bool host_matches(const std::string& host, const char* dom){
+  size_t dl = std::char_traits<char>::length(dom);
+  if(host.size() < dl) return false;
+  if(host.compare(host.size()-dl, dl, dom) != 0) return false;
+  if(host.size() == dl) return true;
+  return host[host.size()-dl-1] == '.';
+}
+
+bool is_blocked(const std::string& url){
+  static const bool enabled = []{
+    char b[8] = {0};
+    DWORD n = GetEnvironmentVariableA("JPBROWSER_ADBLOCK", b, 8);
+    return !(n > 0 && b[0] == '0');
+  }();
+  if(!enabled) return false;
+  static const char* const kBlock[] = {
+    "doubleclick.net","googlesyndication.com","google-analytics.com",
+    "googletagmanager.com","googleadservices.com","adservice.google.com",
+    "scorecardresearch.com","connect.facebook.net","an.facebook.com",
+    "adnxs.com","taboola.com","outbrain.com","criteo.com","criteo.net",
+    "amazon-adsystem.com","quantserve.com","moatads.com","adsrvr.org",
+    "rubiconproject.com","pubmatic.com","openx.net","casalemedia.com",
+    "2mdn.net","appnexus.com","bat.bing.com","ads.yahoo.com",
+    "media.net","sharethrough.com","teads.tv","smartadserver.com",
+    "adform.net","yieldmo.com","zedo.com","advertising.com"
+  };
+  size_t sch = url.find("://");
+  if(sch == std::string::npos) return false;
+  size_t start = sch + 3;
+  size_t end = url.find('/', start);
+  std::string host = url.substr(start, end == std::string::npos ? std::string::npos : end - start);
+  size_t colon = host.find(':');
+  if(colon != std::string::npos) host.resize(colon);
+  for(char& c : host) c = (char)std::tolower((unsigned char)c);
+  if(host.empty()) return false;
+  for(const char* d : kBlock) if(host_matches(host, d)) return true;
+  return false;
+}
+
+// Registra cada bloqueo en %LOCALAPPDATA%\JPBrowser\adblock.log para poder
+// verificar en CI que el bloqueador realmente dispara. Barato y apagable.
+void log_blocked(const std::string& url){
+  static const std::string path = []{
+    char buf[MAX_PATH] = {0};
+    if(GetEnvironmentVariableA("LOCALAPPDATA", buf, MAX_PATH) == 0) return std::string();
+    std::string dir = std::string(buf) + "\\JPBrowser";
+    CreateDirectoryA(dir.c_str(), nullptr);
+    return dir + "\\adblock.log";
+  }();
+  if(path.empty()) return;
+  FILE* f = std::fopen(path.c_str(), "a");
+  if(!f) return;
+  std::fputs(url.c_str(), f);
+  std::fputc('\n', f);
+  std::fclose(f);
 }
 
 // ---- handlers COM mínimos (sin WRL, que es solo de MSVC) ----
@@ -120,6 +184,31 @@ struct NavHandler : ICoreWebView2NavigationCompletedEventHandler {
   }
 };
 
+struct ResourceHandler : ICoreWebView2WebResourceRequestedEventHandler {
+  JP_COM_REFS(ICoreWebView2WebResourceRequestedEventHandler)
+  HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) override {
+    ICoreWebView2WebResourceRequest* req = nullptr;
+    if(args && SUCCEEDED(args->get_Request(&req)) && req){
+      LPWSTR uri = nullptr;
+      if(SUCCEEDED(req->get_Uri(&uri)) && uri){
+        std::string u = wide_to_utf8(uri);
+        CoTaskMemFree(uri);
+        if(is_blocked(u) && g_env){
+          log_blocked(u);
+          ICoreWebView2WebResourceResponse* resp = nullptr;
+          if(SUCCEEDED(g_env->CreateWebResourceResponse(nullptr, 403, L"Blocked",
+                L"Content-Type: text/plain", &resp)) && resp){
+            args->put_Response(resp);
+            resp->Release();
+          }
+        }
+      }
+      req->Release();
+    }
+    return S_OK;
+  }
+};
+
 struct WebMsgHandler : ICoreWebView2WebMessageReceivedEventHandler {
   JP_COM_REFS(ICoreWebView2WebMessageReceivedEventHandler)
   HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) override {
@@ -173,6 +262,7 @@ struct FullscreenHandler : ICoreWebView2ContainsFullScreenElementChangedEventHan
 
 HRESULT EnvHandler::Invoke(HRESULT hr, ICoreWebView2Environment* env){
   if(FAILED(hr) || !env) return S_OK;
+  if(!g_env){ g_env = env; g_env->AddRef(); }
   auto* h = new ControllerHandler();
   env->CreateCoreWebView2Controller(g_parent, h);
   h->Release();
@@ -203,6 +293,12 @@ HRESULT ControllerHandler::Invoke(HRESULT hr, ICoreWebView2Controller* c){
   auto* fh = new FullscreenHandler();
   g_webview->add_ContainsFullScreenElementChanged(fh, &tok);
   fh->Release();
+
+  // bloqueador de anuncios/trackers
+  g_webview->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+  auto* rh = new ResourceHandler();
+  g_webview->add_WebResourceRequested(rh, &tok);
+  rh->Release();
 
   ICoreWebView2Settings* st = nullptr;
   if(SUCCEEDED(g_webview->get_Settings(&st)) && st){
