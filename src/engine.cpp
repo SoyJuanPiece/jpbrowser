@@ -248,6 +248,46 @@ void BrowserEngine::navigate(Tab& t, const std::string& raw_url, bool push_histo
     dirty = true;
     return;
   }
+  if(starts_with(url, "about:webview2")){
+    t.url = "about:webview2";
+    t.title = "Falta el motor Chromium";
+    const char* WV2_PAGE = R"HTML(<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Falta el motor Chromium</title>
+<style>
+body { font-family: sans-serif; background: #1f1f1f; color: #f1f1f1; margin: 0; }
+.wrap { max-width: 720px; margin: 80px auto; padding: 32px; background: #2b2b2b; border-radius: 12px; }
+h1 { color: #ff6b6b; }
+p { line-height: 1.6; }
+a { color: #4ea1ff; font-weight: bold; }
+.steps { background: #1a1a1a; padding: 16px 20px; border-radius: 8px; margin: 16px 0; }
+</style></head><body><div class="wrap">
+<h1>Este navegador necesita el motor Chromium</h1>
+<p>JPBrowser usa el Chromium que trae Windows (WebView2) para mostrar webs
+modernas. No se encontró ese motor en este equipo, por eso las páginas no
+cargan.</p>
+<div class="steps">
+<b>Solución (1 minuto):</b><br>
+1. Descargá el instalador del runtime:<br>
+<a href="https://go.microsoft.com/fwlink/p/?LinkId=2124703">Descargar WebView2 Runtime</a><br>
+2. Ejecutalo (siguiente, siguiente, finalizar).<br>
+3. Abrí JPBrowser de nuevo: YouTube, GitHub y el resto funcionarán.
+</div>
+<p>Si ya lo instalaste, reiniciá JPBrowser. En Windows 10/11 suele venir
+preinstalado con Edge.</p>
+</div></body></html>)HTML";
+    t.doc = parse_html(WV2_PAGE, t.url);
+    t.sheet = Stylesheet{};
+    fetch_stylesheets(t);
+    layout_tab(t);
+    if(push_history){
+      if(t.hist_idx >= 0 && t.hist_idx < (int)t.history.size()-1)
+        t.history.resize(t.hist_idx+1);
+      t.history.push_back(t.url);
+      t.hist_idx = (int)t.history.size()-1;
+    }
+    dirty = true;
+    return;
+  }
 
   // file://
   if(starts_with(url, "file://")){
@@ -281,6 +321,13 @@ void BrowserEngine::navigate(Tab& t, const std::string& raw_url, bool push_histo
   // red
   if(!starts_with(url, "http://") && !starts_with(url, "https://")){
     url = "https://" + url;
+  }
+
+  // Sin motor Chromium disponible (Windows sin WebView2): no intentamos
+  // renderizar webs modernas con el motor propio (quedaría en blanco).
+  // Mostramos la página de instalación en su lugar.
+  if(!chromium_mode.load() && (starts_with(url, "http://") || starts_with(url, "https://"))){
+    url = "about:webview2";
   }
 
   // Modo Chromium: no descargamos nada aquí; el shell abre la URL en Blink.
