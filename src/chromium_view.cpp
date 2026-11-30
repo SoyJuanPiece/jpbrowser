@@ -51,25 +51,25 @@ std::wstring utf8_to_wide(const std::string& s){
 }
 
 // ---- handlers COM mínimos (sin WRL, que es solo de MSVC) ----
-struct HandlerBase {
-  ULONG refs = 1;
-  ULONG STDMETHODCALLTYPE AddRef(){ return ++refs; }
-  ULONG STDMETHODCALLTYPE Release(){ ULONG r = --refs; if(!r) delete this; return r; }
-  // Solo le pedimos IUnknown y la interfaz del handler; devolver `this` para
-  // cualquier IID es suficiente aquí y evita depender de los símbolos IID_*.
-  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** ppv){
-    if(!ppv) return E_POINTER;
-    *ppv = this;
-    AddRef();
-    return S_OK;
+// El contador y el delete viven en CADA clase: liberar desde una base de
+// tamaño distinto corrompía el heap de Windows (c0000374 al navegar).
+#define JP_COM_REFS(IFACE)                                                              \
+  ULONG refs = 1;                                                                       \
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** ppv) override {                \
+    if(!ppv) return E_POINTER;                                                          \
+    *ppv = static_cast<IFACE*>(this);                                                   \
+    refs++;                                                                             \
+    return S_OK;                                                                        \
+  }                                                                                     \
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }                           \
+  ULONG STDMETHODCALLTYPE Release() override {                                          \
+    ULONG r = --refs;                                                                   \
+    if(!r) { delete this; return 0; }                                                   \
+    return r;                                                                           \
   }
-};
 
 struct EnvHandler : ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler {
-  HandlerBase base;
-  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID r, void** p) override { return base.QueryInterface(r, p); }
-  ULONG STDMETHODCALLTYPE AddRef() override { return base.AddRef(); }
-  ULONG STDMETHODCALLTYPE Release() override { return base.Release(); }
+  JP_COM_REFS(ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler)
   HRESULT STDMETHODCALLTYPE Invoke(HRESULT, ICoreWebView2Environment* env) override;
 };
 
@@ -78,18 +78,12 @@ HWND g_parent = nullptr;
 RECT g_bounds{0, 0, 0, 0};
 
 struct ControllerHandler : ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
-  HandlerBase base;
-  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID r, void** p) override { return base.QueryInterface(r, p); }
-  ULONG STDMETHODCALLTYPE AddRef() override { return base.AddRef(); }
-  ULONG STDMETHODCALLTYPE Release() override { return base.Release(); }
+  JP_COM_REFS(ICoreWebView2CreateCoreWebView2ControllerCompletedHandler)
   HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2Controller* c) override;
 };
 
 struct TitleHandler : ICoreWebView2DocumentTitleChangedEventHandler {
-  HandlerBase base;
-  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID r, void** p) override { return base.QueryInterface(r, p); }
-  ULONG STDMETHODCALLTYPE AddRef() override { return base.AddRef(); }
-  ULONG STDMETHODCALLTYPE Release() override { return base.Release(); }
+  JP_COM_REFS(ICoreWebView2DocumentTitleChangedEventHandler)
   HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2* sender, IUnknown*) override {
     LPWSTR t = nullptr;
     if(sender && SUCCEEDED(sender->get_DocumentTitle(&t)) && t){
@@ -103,10 +97,7 @@ struct TitleHandler : ICoreWebView2DocumentTitleChangedEventHandler {
 };
 
 struct SourceHandler : ICoreWebView2SourceChangedEventHandler {
-  HandlerBase base;
-  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID r, void** p) override { return base.QueryInterface(r, p); }
-  ULONG STDMETHODCALLTYPE AddRef() override { return base.AddRef(); }
-  ULONG STDMETHODCALLTYPE Release() override { return base.Release(); }
+  JP_COM_REFS(ICoreWebView2SourceChangedEventHandler)
   HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2* sender, ICoreWebView2SourceChangedEventArgs*) override {
     LPWSTR u = nullptr;
     if(sender && SUCCEEDED(sender->get_Source(&u)) && u){
@@ -120,10 +111,7 @@ struct SourceHandler : ICoreWebView2SourceChangedEventHandler {
 };
 
 struct NavHandler : ICoreWebView2NavigationCompletedEventHandler {
-  HandlerBase base;
-  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID r, void** p) override { return base.QueryInterface(r, p); }
-  ULONG STDMETHODCALLTYPE AddRef() override { return base.AddRef(); }
-  ULONG STDMETHODCALLTYPE Release() override { return base.Release(); }
+  JP_COM_REFS(ICoreWebView2NavigationCompletedEventHandler)
   HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) override {
     std::lock_guard lk(g_mu);
     g_nav_done = true;
