@@ -52,6 +52,12 @@ bool g_probe = false;   // JPB_PROBE: título diagnóstico para CI
 bool g_chromium = false; // motor Blink (WebView2) bajo el chrome propio
 int g_chrome_h = 76;     // alto de pestañas + barra (se recalcula al arrancar)
 
+// ajustes / suspensión (solo hilo de UI)
+bool g_set_adblock = true, g_set_dnt = true;
+int  g_suspend_secs = 0;          // 0 = nunca suspender
+bool g_discarded = false;         // la vista está descartada
+ULONGLONG g_iconic_since = 0;     // tick en que se minimizó
+
 constexpr int kStartW = 1280;
 constexpr int kStartH = 900;
 
@@ -375,6 +381,13 @@ int run_window(BrowserEngine& engine, const std::string& start_url){
     if(want && chromium_attach(g_hwnd, 0, g_chrome_h, cw, chh)){
       g_chromium = true;
       engine.set_chromium_mode(true);
+      // aplicar los ajustes guardados antes de la primera página
+      Settings s0 = engine.settings_snapshot();
+      g_set_adblock = s0.adblock;
+      g_set_dnt = s0.dnt;
+      g_suspend_secs = s0.suspend_secs;
+      chromium_set_adblock(g_set_adblock);
+      chromium_set_dnt(g_set_dnt);
       OutputDebugStringA("JPBrowser: motor Chromium (WebView2) activo\n");
     } else {
       OutputDebugStringA("JPBrowser: WebView2 no disponible; motor propio\n");
@@ -430,16 +443,60 @@ int run_window(BrowserEngine& engine, const std::string& start_url){
         chromium_navigate(nav);
         chromium_focus();
       }
+      // Los metadatos van encolados al worker: tocarlos aquí tomaba el mutex
+      // del motor y congelaba la ventana durante un fetch.
       std::string t, u;
       bool have_t = chromium_take_title(t);
       bool have_u = chromium_take_url(u);
-      if(have_t || have_u) engine.set_page_meta(have_u ? u : std::string(), have_t ? t : std::string());
-      if(chromium_take_nav_done()) engine.set_page_meta(std::string(), std::string());
-      if(engine.take_chromium_hide()) chromium_show(false);
+      if(have_t || have_u){
+        InputEvent ev;
+        ev.type = InputEvent::PageMeta;
+        ev.url = have_u ? u : std::string();
+        ev.title = have_t ? t : std::string();
+        enqueue(ev);
+      }
+      if(chromium_take_nav_done()){
+        InputEvent ev;
+        ev.type = InputEvent::PageMeta;
+        enqueue(ev);
+      }
+      if(engine.take_chromium_hide()){
+        chromium_show(false);
+        SetFocus(g_hwnd);   // el teclado vuelve al shell (bug del botón "+")
+      }
       std::string hv;
-      if(chromium_take_hover(hv)) engine.set_hover_href(hv);
+      if(chromium_take_hover(hv)){
+        InputEvent ev;
+        ev.type = InputEvent::SetHover;
+        ev.href = hv;
+        enqueue(ev);
+      }
       // find in page
-      if(engine.take_find_changed()) chromium_find(engine.find_query);
+      if(engine.take_find_changed()) chromium_find(engine.find_query, engine.find_dir);
+
+      // ajustes: privacidad en caliente y borrado de datos
+      Settings s = engine.settings_snapshot();
+      if(s.adblock != g_set_adblock || s.dnt != g_set_dnt){
+        g_set_adblock = s.adblock;
+        g_set_dnt = s.dnt;
+        chromium_set_adblock(s.adblock);
+        chromium_set_dnt(s.dnt);
+      }
+      g_suspend_secs = s.suspend_secs;
+      if(engine.take_clear_data()) chromium_clear_data();
+
+      // suspensión: minimizada N segundos → se libera la página
+      bool iconic = IsIconic(g_hwnd) != FALSE;
+      if(iconic){
+        if(g_iconic_since == 0) g_iconic_since = GetTickCount64();
+        else if(g_suspend_secs > 0 && !g_discarded &&
+                GetTickCount64() - g_iconic_since >= (ULONGLONG)g_suspend_secs * 1000){
+          if(chromium_discard()) g_discarded = true;
+        }
+      } else {
+        g_iconic_since = 0;
+        if(g_discarded){ chromium_wake(); g_discarded = false; }
+      }
       // sincronizar alto del chrome (find bar) y redimensionar
       if(!chromium_is_fullscreen() && g_chrome_h != engine.chrome_height()){
         g_chrome_h = engine.chrome_height();

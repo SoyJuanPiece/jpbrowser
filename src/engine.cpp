@@ -57,6 +57,74 @@ std::string to_utf8(const std::string& data, const std::string& charset){
   return data;
 }
 
+// ======================== ajustes persistentes ========================
+// Un archivo de texto plano (clave=valor). El motor propio no tiene
+// formularios, así que la página de Ajustes usa enlaces about:settings?...
+// que aplican el cambio al navegar; aquí solo se lee y se escribe.
+static std::string settings_path(){
+  std::string dir, path;
+#ifdef _WIN32
+  char buf[MAX_PATH];
+  if(GetEnvironmentVariableA("APPDATA", buf, MAX_PATH) == 0) return {};
+  dir = std::string(buf) + "\\JPBrowser";
+  CreateDirectoryA(dir.c_str(), nullptr);
+  path = dir + "\\settings.txt";
+#else
+  const char* home = std::getenv("HOME");
+  if(!home) return {};
+  dir = std::string(home) + "/.config/jpbrowser";
+  std::filesystem::create_directories(dir);
+  path = dir + "/settings.txt";
+#endif
+  return path;
+}
+
+void BrowserEngine::load_settings(){
+  std::string path = settings_path();
+  if(path.empty()) return;
+  std::ifstream f(path);
+  if(!f) return;
+  std::string line;
+  while(std::getline(f, line)){
+    auto eq = line.find('=');
+    if(eq == std::string::npos) continue;
+    std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+    while(!v.empty() && (v.back()=='\r'||v.back()==' ')) v.pop_back();
+    if(k == "adblock") settings.adblock = (v != "0");
+    else if(k == "dnt") settings.dnt = (v != "0");
+    else if(k == "suspend_secs"){
+      try { settings.suspend_secs = std::max(0, std::stoi(v)); } catch(...) {}
+    }
+  }
+  publish_settings();
+}
+
+void BrowserEngine::save_settings() const {
+  std::string path = settings_path();
+  if(path.empty()) return;
+  std::ofstream f(path, std::ios::trunc);
+  if(!f) return;
+  f << "adblock=" << (settings.adblock ? 1 : 0) << "\n";
+  f << "dnt=" << (settings.dnt ? 1 : 0) << "\n";
+  f << "suspend_secs=" << settings.suspend_secs << "\n";
+}
+
+Settings BrowserEngine::settings_snapshot() const {
+  // sin lock: el hilo de UI lo consulta en cada vuelta del bucle y un fetch
+  // largo (que retiene mu) no debe congelar la ventana.
+  Settings s;
+  int bits = cfg_bits.load();
+  s.adblock = (bits & 1) != 0;
+  s.dnt = (bits & 2) != 0;
+  s.suspend_secs = cfg_suspend.load();
+  return s;
+}
+
+void BrowserEngine::publish_settings(){
+  cfg_bits.store((settings.adblock ? 1 : 0) | (settings.dnt ? 2 : 0));
+  cfg_suspend.store(settings.suspend_secs);
+}
+
 // ======================== construcción ========================
 BrowserEngine::BrowserEngine(){
   frame.resize(vw, vh);
@@ -64,6 +132,7 @@ BrowserEngine::BrowserEngine(){
   auto t = std::make_unique<Tab>();
   tabs.push_back(std::move(t));
   load_bookmarks();
+  load_settings();
   // página de inicio
   load("about:start");
 }
@@ -179,7 +248,7 @@ body {
 }
 .card {
   background-color: #1c2028; border: 1px solid #2c333f; border-radius: 10px;
-  padding: 16px 8px 14px; width: 110px; text-align: center;
+  padding: 16px 8px 14px; width: 92px; text-align: center;
 }
 .ico {
   width: 36px; height: 36px; line-height: 36px; border-radius: 50%;
@@ -204,6 +273,7 @@ body {
   <div class="card"><div class="ico">M</div><a href="https://developer.mozilla.org">MDN</a></div>
   <div class="card"><div class="ico">P</div><a href="about:test">Prueba</a></div>
   <div class="card"><div class="ico">B</div><a href="about:blank">Blanco</a></div>
+  <div class="card"><div class="ico">A</div><a href="about:settings">Ajustes</a></div>
 </div>
 <div class="note">motor propio: HTML · CSS · layout · fuentes · imágenes · red — todo desde cero</div>
 </body>
@@ -267,57 +337,182 @@ static std::string read_file_str(const std::string& path){
   return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }
 
+// "hola mundo" → "hola%20mundo"; sin esto la búsqueda rompía la URL.
+static std::string url_encode(const std::string& in){
+  static const char* hex = "0123456789ABCDEF";
+  std::string out;
+  out.reserve(in.size() * 3);
+  for(unsigned char c : in){
+    if((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+       c == '-' || c == '_' || c == '.' || c == '~') out.push_back((char)c);
+    else { out.push_back('%'); out.push_back(hex[c >> 4]); out.push_back(hex[c & 15]); }
+  }
+  return out;
+}
+
+// ======================== página de ajustes ========================
+void BrowserEngine::apply_settings_params(const std::string& query){
+  size_t i = 0;
+  while(i <= query.size()){
+    size_t amp = query.find('&', i);
+    std::string kv = query.substr(i, amp == std::string::npos ? std::string::npos : amp - i);
+    auto eq = kv.find('=');
+    std::string k = kv.substr(0, eq);
+    std::string v = eq == std::string::npos ? std::string() : kv.substr(eq + 1);
+    if(k == "adblock") settings.adblock = (v != "0");
+    else if(k == "dnt") settings.dnt = (v != "0");
+    else if(k == "suspend"){
+      try { settings.suspend_secs = std::max(0, std::stoi(v)); } catch(...) {}
+    } else if(k == "clear" && v == "1"){
+      clear_data_pending.store(true);
+    }
+    if(amp == std::string::npos) break;
+    i = amp + 1;
+  }
+  publish_settings();
+  save_settings();
+}
+
+std::string BrowserEngine::settings_html() const {
+  // El motor propio pinta mal los enlaces inline-block con fondo (perdían el
+  // texto y se salían de la tarjeta), así que la página usa enlaces en línea
+  // normales con el estado actual en negrita.
+  auto lk = [](const std::string& label, const std::string& href){
+    return std::string("<a href=\"") + href + "\">" + label + "</a>";
+  };
+  auto row = [](const std::string& name, const std::string& desc, const std::string& opts){
+    return std::string("<div class=\"row\"><div class=\"rn\">") + name +
+           "</div><div class=\"rd\">" + desc + "</div>" +
+           (opts.empty() ? std::string() : "<div class=\"ro\">" + opts + "</div>") +
+           "</div>";
+  };
+  const int sus = settings.suspend_secs;
+  std::string priv;
+  priv += row("Bloqueador de anuncios",
+              "Corta anuncios y rastreadores de terceros antes de que se descarguen.",
+              std::string("Ahora: <b>") + (settings.adblock ? "activado" : "desactivado") +
+              "</b> · " + (settings.adblock ? lk("Desactivar", "about:settings?adblock=0")
+                                            : lk("Activar", "about:settings?adblock=1")));
+  priv += row("No rastrear",
+              "Envía las cabeceras DNT y Sec-GPC a todos los sitios que visitás.",
+              std::string("Ahora: <b>") + (settings.dnt ? "activado" : "desactivado") +
+              "</b> · " + (settings.dnt ? lk("Desactivar", "about:settings?dnt=0")
+                                        : lk("Activar", "about:settings?dnt=1")));
+  priv += row("Datos de navegación",
+              "Borra caché, cookies e historial de la vista Chromium.",
+              lk("Borrar ahora", "about:settings?clear=1"));
+
+  std::string perf;
+  perf += row("Suspender páginas inactivas",
+              "Al minimizar la ventana se libera la memoria de la página; al volver se recarga sola.",
+              "Ahora: <b>" +
+              std::string(sus == 0 ? "nunca" :
+                          sus == 60 ? "1 minuto" :
+                          sus == 300 ? "5 minutos" :
+                          sus == 600 ? "10 minutos" : to_str((long)sus) + " segundos") +
+              "</b> · " + lk("1 min", "about:settings?suspend=60") + " · " +
+              lk("5 min", "about:settings?suspend=300") + " · " +
+              lk("10 min", "about:settings?suspend=600") + " · " +
+              lk("Nunca", "about:settings?suspend=0"));
+
+  std::string ext;
+  ext += row("Extensiones desempaquetadas",
+              "Copiá la carpeta de la extensión (con su manifest.json) en "
+              "<code>%APPDATA%\\JPBrowser\\extensions</code> y reiniciá JPBrowser. "
+              "Se cargan todas las que encuentre.",
+              "Esta carpeta se crea sola al arrancar.");
+
+  std::string html = R"HTML(<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Ajustes</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0; background-color: #14161b; color: #e6e9ef;
+       font-family: "DejaVu Sans", Arial, sans-serif; }
+.head { padding: 34px 0 6px; text-align: center; }
+.title { font-size: 30px; font-weight: bold; }
+.sub { color: #9aa0a6; font-size: 13px; margin-top: 6px; }
+.sec { max-width: 760px; margin: 26px auto 0; padding: 0 24px; font-size: 13px;
+       color: #8ab4f8; font-weight: bold; }
+.card { max-width: 760px; margin: 8px auto 0; padding: 6px 24px 2px; }
+.row { background-color: #1c2028; border: 1px solid #2c333f;
+       border-radius: 10px; padding: 14px 16px; margin: 8px 0; }
+.rn { font-size: 14px; color: #e6e9ef; }
+.rd { font-size: 12px; color: #9aa0a6; margin-top: 4px; line-height: 1.5; }
+.ro { margin-top: 8px; font-size: 12px; color: #9aa0a6; }
+.ro a { color: #8ab4f8; font-size: 12px; }
+.ro b { color: #e6e9ef; }
+code { background-color: #2b3546; border-radius: 4px; padding: 1px 5px;
+       font-family: monospace; font-size: 11px; }
+.foot { text-align: center; color: #767c85; font-size: 12px; padding: 28px 24px 40px; }
+</style></head><body>
+<div class="head"><div class="title">Ajustes</div>
+<div class="sub">JPBrowser v)HTML";
+  html += kVersion;
+  html += R"HTML(</div></div>
+<div class="sec">PRIVACIDAD</div><div class="card">)HTML";
+  html += priv;
+  html += R"HTML(</div>
+<div class="sec">RENDIMIENTO</div><div class="card">)HTML";
+  html += perf;
+  html += R"HTML(</div>
+<div class="sec">EXTENSIONES</div><div class="card">)HTML";
+  html += ext;
+  html += R"HTML(</div>
+<div class="foot">Los ajustes se guardan en settings.txt y se aplican al instante.</div>
+</body></html>)HTML";
+  return html;
+}
+
 void BrowserEngine::navigate(Tab& t, const std::string& raw_url, bool push_history){
   std::string url = raw_url;
 
-  // about: internas
-  if(starts_with(url, "about:start")){
-    t.url = "about:start";
-    t.title = "Inicio";
+  // Al navegar, el historial hacia adelante se descarta. Un solo sitio para
+  // hacerlo: antes cada rama lo repetía (y about:blank se olvidaba).
+  auto push_hist = [&](){
+    if(!push_history) return;
+    if(t.hist_idx >= 0 && t.hist_idx < (int)t.history.size()-1)
+      t.history.resize(t.hist_idx+1);
+    t.history.push_back(t.url);
+    t.hist_idx = (int)t.history.size()-1;
+  };
+  // Página interna: la pinta el motor propio, así que la vista Blink tiene
+  // que desaparecer (si no, queda encima, roba el teclado y el cursor de
+  // texto: era el bug del botón "+").
+  auto internal = [&](const std::string& u, const std::string& title, const std::string& html){
+    if(chromium_mode.load()) chromium_hide_pending.store(true);
+    t.url = u;
+    t.title = title;
     t.error.clear();
-    t.doc = parse_html(START_PAGE, t.url);
-    t.sheet = Stylesheet{};
-    // extraer <style> del doc
+    t.loading = false;
+    t.web = false;
+    t.scroll_x = 0; t.scroll_y = 0;
+    t.doc = parse_html(html, t.url);
+    t.sheet = Stylesheet{};   // no arrastrar CSS de la página anterior
     fetch_stylesheets(t);
     layout_tab(t);
-    if(push_history){
-      if(t.hist_idx >= 0 && t.hist_idx < (int)t.history.size()-1)
-        t.history.resize(t.hist_idx+1);
-      t.history.push_back(t.url);
-      t.hist_idx = (int)t.history.size()-1;
-    }
+    push_hist();
     dirty = true;
+    notify_frame();
+  };
+
+  // about: internas
+  if(starts_with(url, "about:start")){
+    internal("about:start", "Inicio", START_PAGE);
     return;
   }
   if(starts_with(url, "about:test")){
-    t.url = "about:test";
-    t.title = "Prueba";
-    t.error.clear();
-    t.doc = parse_html(TEST_PAGE, t.url);
-    t.sheet = Stylesheet{};  // no arrastrar CSS de la página anterior
-    fetch_stylesheets(t);
-    layout_tab(t);
-    if(push_history){
-      // igual que about:start: descartar el forward history al navegar
-      if(t.hist_idx >= 0 && t.hist_idx < (int)t.history.size()-1)
-        t.history.resize(t.hist_idx+1);
-      t.history.push_back(t.url);
-      t.hist_idx = (int)t.history.size()-1;
-    }
-    dirty = true;
+    internal("about:test", "Prueba", TEST_PAGE);
     return;
   }
   if(starts_with(url, "about:blank") || url=="about:"){
-    t.url = "about:blank";
-    t.title = "Página en blanco";
-    t.doc = parse_html("<html><head><title>Página en blanco</title></head><body></body></html>", t.url);
-    t.sheet = Stylesheet{};
-    layout_tab(t);
-    if(push_history){
-      t.history.push_back(t.url);
-      t.hist_idx = (int)t.history.size()-1;
-    }
-    dirty = true;
+    internal("about:blank", "Página en blanco",
+             "<html><head><title>Página en blanco</title></head><body></body></html>");
+    return;
+  }
+  if(starts_with(url, "about:settings")){
+    auto q = url.find('?');
+    if(q != std::string::npos) apply_settings_params(url.substr(q + 1));
+    internal("about:settings", "Ajustes", settings_html());
     return;
   }
   if(starts_with(url, "about:webview2")){
@@ -347,17 +542,7 @@ cargan.</p>
 <p>Si ya lo instalaste, reiniciá JPBrowser. En Windows 10/11 suele venir
 preinstalado con Edge.</p>
 </div></body></html>)HTML";
-    t.doc = parse_html(WV2_PAGE, t.url);
-    t.sheet = Stylesheet{};
-    fetch_stylesheets(t);
-    layout_tab(t);
-    if(push_history){
-      if(t.hist_idx >= 0 && t.hist_idx < (int)t.history.size()-1)
-        t.history.resize(t.hist_idx+1);
-      t.history.push_back(t.url);
-      t.hist_idx = (int)t.history.size()-1;
-    }
-    dirty = true;
+    internal("about:webview2", "Falta el motor Chromium", WV2_PAGE);
     return;
   }
 
@@ -373,19 +558,18 @@ preinstalado con Edge.</p>
     }
     t.url = url;
     t.error.clear();
+    t.loading = false;
+    t.web = false;
+    t.scroll_x = 0; t.scroll_y = 0;
     t.doc = parse_html(html, t.url);
     t.title = t.doc->title;
     // sin esto quedaban reglas CSS de la página anterior (p. ej. el color
     // del body del inicio se filtraba a cualquier file:// siguiente)
     t.sheet = Stylesheet{};
+    if(chromium_mode.load()) chromium_hide_pending.store(true);
     fetch_stylesheets(t);
     layout_tab(t);
-    if(push_history){
-      if(t.hist_idx >= 0 && t.hist_idx < (int)t.history.size()-1)
-        t.history.resize(t.hist_idx+1);
-      t.history.push_back(t.url);
-      t.hist_idx = (int)t.history.size()-1;
-    }
+    push_hist();
     dirty = true;
     return;
   }
@@ -402,12 +586,6 @@ preinstalado con Edge.</p>
     url = "about:webview2";
   }
 
-  // En modo Chromium, al volver a una página interna (about:/file:) hay que
-  // ocultar la vista Blink que estaba encima.
-  if(chromium_mode.load() && !(starts_with(url, "http://") || starts_with(url, "https://"))){
-    chromium_hide_pending.store(true);
-  }
-
   // Modo Chromium: solo las webs http(s) las pinta Blink; about:/file: las
   // sigue pintando nuestro motor (pestaña nueva, inicio, etc.).
   if(chromium_mode.load() && (starts_with(url, "http://") || starts_with(url, "https://"))){
@@ -415,15 +593,15 @@ preinstalado con Edge.</p>
       std::lock_guard lk(nav_mu);
       pending_nav = url;
     }
-    t.loading = false;
+    // la vista Blink se queda (o vuelve) visible: cancelar ocultados viejos
+    chromium_hide_pending.store(false);
+    t.loading = true;
     t.error.clear();
+    t.web = true;
+    t.suspended = false;
     t.url = url;
-    if(push_history){
-      if(t.hist_idx >= 0 && t.hist_idx < (int)t.history.size()-1)
-        t.history.resize(t.hist_idx+1);
-      t.history.push_back(url);
-      t.hist_idx = (int)t.history.size()-1;
-    }
+    t.scroll_x = 0; t.scroll_y = 0;
+    push_hist();
     dirty = true;
     notify_frame();
     return;
@@ -527,6 +705,15 @@ bool BrowserEngine::take_pending_nav(std::string& out){
 
 void BrowserEngine::set_page_meta(const std::string& url, const std::string& title){
   std::lock_guard lk(mu);
+  apply_page_meta(url, title);
+}
+
+bool BrowserEngine::active_is_web() const {
+  const Tab* t = tab();
+  return t && t->web;
+}
+
+void BrowserEngine::apply_page_meta(const std::string& url, const std::string& title){
   Tab* t = tab();
   if(!t) return;
   bool changed = t->loading;
@@ -900,8 +1087,8 @@ void BrowserEngine::draw_chrome(){
   ui_rects.push_back({78, tb_y, 28, (int)toolbar_h, 4002}); // reload
   ui_rects.push_back({108, tb_y, 28, (int)toolbar_h, 4003}); // home
 
-  // omnibox
-  int ob_x = 140, ob_w = W - ob_x - 16;
+  // omnibox (deja sitio al engranaje de Ajustes a la derecha)
+  int ob_x = 140, ob_w = W - ob_x - 52;
   int ob_y = tb_y + 6, ob_h = (int)toolbar_h - 12;
   Color ob_bg = omnibox_focused ? Color{40,43,50,255} : BG_OMNIBOX;
   frame.fill_round_rect(ob_x, ob_y, ob_w, ob_h, ob_h/2, ob_bg);
@@ -912,6 +1099,22 @@ void BrowserEngine::draw_chrome(){
     frame.fill_round_rect(ob_x, ob_y, ob_w, ob_h, ob_h/2, ob_bg);
   }
   ui_rects.push_back({ob_x, ob_y, ob_w, ob_h, 5000});
+
+  // engranaje de ajustes
+  {
+    int gx = W - 40, gy = tb_y + (int)toolbar_h/2;
+    for(int a = 0; a < 360; a += 45){
+      double rad = a * 3.14159265 / 180.0;
+      frame.fill_rect(gx + (int)std::lround(cos(rad) * 8.0),
+                      gy + (int)std::lround(sin(rad) * 8.0), 3, 3, FG_SECOND);
+    }
+    for(int a = 0; a < 360; a += 10){
+      double rad = a * 3.14159265 / 180.0;
+      frame.fill_rect(gx + (int)std::lround(cos(rad) * 4.5),
+                      gy + (int)std::lround(sin(rad) * 4.5), 2, 2, FG_SECOND);
+    }
+    ui_rects.push_back({W - 50, tb_y, 40, (int)toolbar_h, 7002});
+  }
 
   // texto del omnibox
   std::string ob_text = omnibox_focused ? omnibox_text
@@ -930,10 +1133,16 @@ void BrowserEngine::draw_chrome(){
   }
   std::string display = truncate_mid(shown, 120);
   float base = ob_y + ob_h/2 + 4.5f;
+  // Ctrl+A: selección visible, no un caret escondido
+  if(omnibox_focused && omnibox_all_sel){
+    float sw = text_width_str(f, 13, display);
+    frame.fill_round_rect((int)tx0 - 3, ob_y + 6, (int)sw + 6, ob_h - 12, 3,
+                          Color{63, 108, 175, 255});
+  }
   draw_text_str(frame, f, 13, tx0, base, display,
                 omnibox_focused ? FG_PRIMARY : FG_SECOND);
-  // caret
-  if(omnibox_focused){
+  // caret (oculto si hay selección total)
+  if(omnibox_focused && !omnibox_all_sel){
     std::string before = omnibox_text.substr(0, caret_pos);
     float cw = text_width_str(f, 13, before);
     int caret_x = (int)(tx0 + cw) + 1;
@@ -972,9 +1181,16 @@ void BrowserEngine::draw_chrome(){
     auto ff = FontDb::get().resolve({"sans-serif"}, "sans-serif", 400, false);
     frame.fill_round_rect(8, fy + 6, W - 100, 20, 4, BG_OMNIBOX);
     draw_text_str(frame, ff.get(), 12, 16, fy + 6 + 13, find_query.empty() ? "Buscar en la página…" : find_query, find_query.empty() ? FG_SECOND : FG_PRIMARY);
+    // caret al final del texto (antes no se veía dónde escribías)
+    if(!find_query.empty()){
+      float wq = text_width_str(ff.get(), 12, find_query);
+      frame.fill_rect((int)(16 + wq) + 1, fy + 9, 1, 14, ACCENT);
+    }
     // botón cerrar
     frame.fill_round_rect(W - 80, fy + 6, 60, 20, 4, BG_OMNIBOX);
     draw_text_str(frame, ff.get(), 12, W - 72, fy + 6 + 13, "Cerrar", FG_SECOND);
+    draw_text_str(frame, ff.get(), 11, W - 300, fy + 6 + 13,
+                  find_dir ? "Shift+Enter: anterior" : "Enter: siguiente", FG_SECOND);
     ui_rects.push_back({W - 80, fy, 60, 32, 7001});
   }
 }
@@ -1057,7 +1273,7 @@ bool BrowserEngine::omnibox_hit(float x, float y) const {
   int ob_x = 140;
   int tb_y = (int)tab_bar_h;
   int ob_y = tb_y + 6, ob_h = (int)toolbar_h - 12;
-  int ob_w = vw - ob_x - 16;
+  int ob_w = vw - ob_x - 52;
   return x>=ob_x && x<ob_x+ob_w && y>=ob_y && y<ob_y+ob_h;
 }
 
@@ -1099,6 +1315,18 @@ void BrowserEngine::apply_input(const InputEvent& ev){
       }
       break;
     }
+    case InputEvent::SetHover: {
+      if(hover_href != ev.href){
+        hover_href = ev.href;
+        dirty = true;
+      }
+      break;
+    }
+    case InputEvent::PageMeta: {
+      // llega del hilo de UI encolado: no hay que volver a tomar mu
+      apply_page_meta(ev.url, ev.title);
+      break;
+    }
     case InputEvent::MouseMove: {
       // hover de links en contenido
       Tab* t = tab();
@@ -1124,6 +1352,11 @@ void BrowserEngine::apply_input(const InputEvent& ev){
             auto t = std::make_unique<Tab>();
             tabs.push_back(std::move(t));
             active_tab = (int)tabs.size()-1;
+            // la barra NO queda en modo edición: el "+" parecía poner un
+            // cursor de texto porque la vista Blink seguía enfocada encima
+            omnibox_focused = false;
+            omnibox_all_sel = false;
+            hover_href.clear();
             navigate(*tabs.back(), "about:start", true);
             dirty = true;
             return;
@@ -1209,8 +1442,18 @@ void BrowserEngine::apply_input(const InputEvent& ev){
             dirty = true;
             return;
           }
+          if(r.id == 7002){ // ajustes
+            Tab* t = tab();
+            if(t) navigate(*t, "about:settings", true);
+            omnibox_focused = false;
+            omnibox_all_sel = false;
+            hover_href.clear();
+            dirty = true;
+            return;
+          }
           if(r.id==5000){ // omnibox
             omnibox_focused = true;
+            omnibox_all_sel = false;
             omnibox_text = tab() ? tab()->url : "";
             if(omnibox_text == "about:start" || omnibox_text=="about:blank") omnibox_text = "";
             caret_pos = omnibox_text.size();
@@ -1262,6 +1505,12 @@ void BrowserEngine::apply_input(const InputEvent& ev){
         break;
       }
       if(!omnibox_focused) break;
+      // con selección total (Ctrl+A) escribir reemplaza, como en Chrome
+      if(omnibox_all_sel){
+        omnibox_text.clear();
+        caret_pos = 0;
+        omnibox_all_sel = false;
+      }
       // insertar texto en caret
       std::string t = ev.text;
       omnibox_text.insert(caret_pos, t);
@@ -1274,7 +1523,12 @@ void BrowserEngine::apply_input(const InputEvent& ev){
       // atajos globales
       if(ev.ctrl && (k=="l"||k=="L")){
         omnibox_focused = true;
-        omnibox_text = tab()?tab()->url:"";
+        omnibox_all_sel = true;
+        Tab* t = tab();
+        omnibox_text = t ? t->url : "";
+        // en páginas internas la barra arranca vacía (no "about:start")
+        if(omnibox_text == "about:start" || omnibox_text == "about:blank" ||
+           starts_with(omnibox_text, "about:settings")) omnibox_text.clear();
         caret_pos = omnibox_text.size();
         dirty = true;
         return;
@@ -1314,7 +1568,7 @@ void BrowserEngine::apply_input(const InputEvent& ev){
       }
       if(ev.ctrl && (k=="f"||k=="F")){
         find_mode = !find_mode;
-        if(find_mode){ find_query.clear(); find_changed = true; }
+        if(find_mode){ find_query.clear(); find_dir = false; find_changed = true; }
         // la barra de búsqueda cambia el alto del área de contenido
         if(Tab* ft = tab()) layout_tab(*ft);
         dirty = true;
@@ -1337,6 +1591,13 @@ void BrowserEngine::apply_input(const InputEvent& ev){
         dirty = true;
         return;
       }
+      if(find_mode && k=="Enter"){
+        // Enter → siguiente, Shift+Enter → anterior (como en Chromium)
+        find_dir = ev.shift;
+        find_changed = true;
+        dirty = true;
+        return;
+      }
       if(k=="F5"){
         Tab* t = tab();
         if(t && !t->url.empty()) navigate(*t, t->url, false);
@@ -1355,9 +1616,10 @@ void BrowserEngine::apply_input(const InputEvent& ev){
         }
         return;
       }
-      // cambiar pestañas con Ctrl+Tab
+      // cambiar pestañas con Ctrl+Tab / Ctrl+Shift+Tab
       if(ev.ctrl && k=="Tab"){
-        active_tab = (active_tab+1) % (int)tabs.size();
+        int n = (int)tabs.size();
+        active_tab = ev.shift ? (active_tab - 1 + n) % n : (active_tab + 1) % n;
         omnibox_focused = false;
         if(Tab* nt = tab()) if(chromium_mode.load()){
           if(starts_with(nt->url,"http://")||starts_with(nt->url,"https://")){ std::lock_guard lk(nav_mu); pending_nav = nt->url; }
@@ -1371,6 +1633,7 @@ void BrowserEngine::apply_input(const InputEvent& ev){
         if(k=="Enter"){
           std::string v = omnibox_text;
           omnibox_focused = false;
+          omnibox_all_sel = false;
           if(!v.empty()){
             // ¿es búsqueda o URL?
             // con punto y alguna letra (excluye "3.14"), o esquemas conocidos
@@ -1383,20 +1646,35 @@ void BrowserEngine::apply_input(const InputEvent& ev){
             bool looks_url = dotted_host || starts_with(v,"http") ||
               v=="localhost" || starts_with(v,"localhost:") ||
               starts_with(v,"about:") || starts_with(v,"file:");
+            // un dominio solo puede tener letras, dígitos, guiones y puntos;
+            // si no, es una búsqueda (antes "hola mundo" iba a la nada)
+            auto plausible_host = [](const std::string& s){
+              if(s.empty()) return false;
+              for(unsigned char c : s)
+                if(!(std::isalnum(c) || c=='-' || c=='_' || c=='~')) return false;
+              return true;
+            };
             if(looks_url) load_locked(v);
-            else if(v.find(' ') == std::string::npos && !v.empty())
-              load_locked("https://" + v + ".com");  // "youtube" → youtube.com
-            else load_locked("https://duckduckgo.com/html/?q=" + v); // frase → búsqueda
+            else if(plausible_host(v)) load_locked("https://" + v + ".com");
+            else load_locked("https://duckduckgo.com/html/?q=" + url_encode(v)); // búsqueda
           }
           dirty = true;
           return;
         }
         if(k=="Escape"){
           omnibox_focused = false;
+          omnibox_all_sel = false;
           dirty = true;
           return;
         }
         if(k=="Backspace"){
+          if(omnibox_all_sel){
+            omnibox_text.clear();
+            caret_pos = 0;
+            omnibox_all_sel = false;
+            dirty = true;
+            return;
+          }
           if(caret_pos>0){
             // borrar codepoint completo
             size_t del = caret_pos-1;
@@ -1416,14 +1694,20 @@ void BrowserEngine::apply_input(const InputEvent& ev){
           }
           return;
         }
-        if(k=="ArrowLeft"){ if(caret_pos>0){ caret_pos--; while(caret_pos>0 && ((unsigned char)omnibox_text[caret_pos]&0xC0)==0x80) caret_pos--; dirty=true; } return; }
+        if(k=="ArrowLeft"){ omnibox_all_sel=false; if(caret_pos>0){ caret_pos--; while(caret_pos>0 && ((unsigned char)omnibox_text[caret_pos]&0xC0)==0x80) caret_pos--; dirty=true; } return; }
         if(k=="ArrowRight"){
+          omnibox_all_sel = false;
           if(caret_pos<omnibox_text.size()){ caret_pos++; while(caret_pos<omnibox_text.size() && ((unsigned char)omnibox_text[caret_pos]&0xC0)==0x80) caret_pos++; dirty=true; }
           return;
         }
-        if(k=="Home"){ caret_pos=0; dirty=true; return; }
-        if(k=="End"){ caret_pos=omnibox_text.size(); dirty=true; return; }
-        if(ev.ctrl && (k=="a"||k=="A")){ caret_pos=0; dirty=true; return; }
+        if(k=="Home"){ caret_pos=0; omnibox_all_sel=false; dirty=true; return; }
+        if(k=="End"){ caret_pos=omnibox_text.size(); omnibox_all_sel=false; dirty=true; return; }
+        if(ev.ctrl && (k=="a"||k=="A")){
+          omnibox_all_sel = true;
+          caret_pos = omnibox_text.size();
+          dirty = true;
+          return;
+        }
         // los caracteres imprimibles llegan como evento Text (contrato del shell);
         // insertarlos también aquí duplicaba cada tecla ("hola" → "hhoollaa")
       } else {
@@ -1455,6 +1739,10 @@ void BrowserEngine::apply_input(const InputEvent& ev){
 void BrowserEngine::handle(const InputEvent& ev){
   std::lock_guard lk(mu);
   apply_input(ev);
+  // tras un clic pueden cambiar los rects de la UI: recalcular el cursor ya
+  // mismo (antes el I-beam del botón "+" se quedaba pegado hasta mover)
+  if(ev.type == InputEvent::MouseDown || ev.type == InputEvent::MouseUp)
+    update_cursor(ev.x, ev.y);
 }
 
 bool BrowserEngine::copy_frame(std::vector<uint8_t>& out, int& w, int& h){
@@ -1520,7 +1808,7 @@ void BrowserEngine::wait_dirty(uint64_t since, int timeout_ms){
 
 std::string BrowserEngine::debug_info() const {
   std::lock_guard lk(mu);
-  std::string s = "JPBrowser v0.1 | tabs=" + to_str((long)tabs.size());
+  std::string s = std::string("JPBrowser v") + kVersion + " | tabs=" + to_str((long)tabs.size());
   if(tab()) s += " | url=" + tab()->url;
   s += " | frame=" + to_str((long)vw) + "x" + to_str((long)vh);
   s += " | ver=" + to_str((long)version);

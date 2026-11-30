@@ -271,6 +271,15 @@ jobs:
           ./jpbrowser --dump smoke-linux.png about:test
           test -s smoke-linux.png
 
+          # Ajustes: la página se renderiza y el cambio por query string se guarda
+          ./jpbrowser --dump smoke-inicio.png about:start
+          test -s smoke-inicio.png
+          ./jpbrowser --dump smoke-ajustes.png 'about:settings?adblock=0&dnt=0&suspend=120'
+          test -s smoke-ajustes.png
+          grep -qx 'adblock=0' ~/.config/jpbrowser/settings.txt
+          grep -qx 'dnt=0' ~/.config/jpbrowser/settings.txt
+          grep -qx 'suspend_secs=120' ~/.config/jpbrowser/settings.txt
+
       - name: Subir artefacto
         uses: actions/upload-artifact@v5
         with:

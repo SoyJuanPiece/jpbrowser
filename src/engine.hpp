@@ -22,24 +22,39 @@ struct Tab {
   std::unique_ptr<LayoutResult> layout;
   float scroll_x = 0, scroll_y = 0;
   bool loading = false;
+  bool web = false;        // la pinta Blink (WebView2), no el motor propio
+  bool suspended = false;  // descartada por inactividad (memoria liberada)
   std::string error;
+};
+
+// ajustes persistentes (settings.txt en %APPDATA%\JPBrowser)
+struct Settings {
+  bool adblock = true;     // bloqueador de anuncios/trackers
+  bool dnt = true;         // enviar DNT + Sec-GPC
+  int suspend_secs = 300;  // minutos inactivo antes de descartar (0 = nunca)
 };
 
 // eventos de input del cliente
 struct InputEvent {
-  enum Type { MouseMove, MouseDown, MouseUp, Wheel, KeyDown, KeyUp, Text, Resize, Focus, Blur };
+  enum Type { MouseMove, MouseDown, MouseUp, Wheel, KeyDown, KeyUp, Text, Resize, Focus, Blur,
+              SetHover, PageMeta };
   Type type = MouseMove;
   float x=0, y=0;
   float dx=0, dy=0;       // wheel
   int button=0;
   std::string key;        // "Enter","Backspace","ArrowLeft","a","F5"...
-  std::string text;       // caracteres insertados
+  std::string text;       // caracteres insertados / href en SetHover
+  std::string href;       // SetHover: enlace bajo el cursor
+  std::string url;        // PageMeta: URL real de la página
+  std::string title;      // PageMeta: título real de la página
   bool ctrl=false, shift=false, alt=false, meta=false;
   int w=0, h=0;           // resize
 };
 
 class BrowserEngine {
 public:
+  static constexpr const char* kVersion = "0.8.0";
+
   BrowserEngine();
 
   void resize(int w, int h);
@@ -90,8 +105,18 @@ public:
   void set_hover_href(const std::string& h){ std::lock_guard lk(mu); hover_href = h; }
   bool find_mode = false;
   std::string find_query;
+  bool find_dir = false;      // true = buscar hacia atrás (Shift+Enter)
   bool find_changed = false;
   bool take_find_changed(){ bool v = find_changed; find_changed = false; return v; }
+
+  // --- ajustes ---
+  Settings settings_snapshot() const;
+  void load_settings();
+  void save_settings() const;
+  // ¿la pestaña activa la pinta Blink? (las internas usan el motor propio)
+  bool active_is_web() const;
+  // El shell consume esto para borrar los datos de navegación de WebView2.
+  bool take_clear_data(){ return clear_data_pending.exchange(false); }
   int chrome_height() const { return (int)(tab_bar_h + toolbar_h + 28 + (find_mode ? 32 : 0)); }
 
   std::string debug_info() const;
@@ -108,6 +133,13 @@ private:
   std::mutex nav_mu;
   std::string pending_nav;
   std::atomic<bool> chromium_hide_pending{false};
+  std::atomic<bool> clear_data_pending{false};
+  Settings settings;
+  // espejo sin lock para el hilo de UI (ver settings_snapshot)
+  std::atomic<int> cfg_bits{3};      // bit0 adblock, bit1 dnt
+  std::atomic<int> cfg_suspend{300};
+  void publish_settings();
+  bool omnibox_all_sel = false;
 
   std::vector<std::unique_ptr<Tab>> tabs;
   int active_tab = 0;
@@ -136,6 +168,9 @@ private:
   void draw_content();
   void layout_tab(Tab& t);
   void navigate(Tab& t, const std::string& url, bool push_history);
+  void apply_page_meta(const std::string& url, const std::string& title);
+  std::string settings_html() const;
+  void apply_settings_params(const std::string& query);
   void apply_input(const InputEvent& ev);
   std::string current_omnibox_value() const;
   bool omnibox_hit(float x, float y) const;

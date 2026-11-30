@@ -18,9 +18,20 @@ bool chromium_attach(HWND parent, int x, int y, int w, int h);
 void chromium_resize(int x, int y, int w, int h);
 void chromium_navigate(const std::string& url);
 void chromium_show(bool on);
-void chromium_find(const std::string& query);
+void chromium_find(const std::string& query, bool backwards = false);
 bool chromium_is_fullscreen();
 void chromium_focus();
+
+// ajustes en caliente
+void chromium_set_adblock(bool on);
+void chromium_set_dnt(bool on);
+void chromium_clear_data();
+
+// suspensión: al minimizar la ventana se descarta la página (about:blank +
+// TrySuspend) para devolver la memoria; al restaurar se recarga sola.
+bool chromium_discard();
+void chromium_wake();
+bool chromium_is_ready();
 
 // La vista reporta cambios reales (redirecciones, títulos generados por JS).
 bool chromium_take_title(std::string& out);
