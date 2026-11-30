@@ -109,7 +109,15 @@ jobs:
             Step "enter enviado; esperando fetch 8s"
             Start-Sleep -Seconds 8
             $p.Refresh()
-            if ($p.HasExited) { throw "crash tras navegar" }
+            if ($p.HasExited) {
+              Step "salida con codigo $($p.ExitCode)"
+              try {
+                Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-5)} -ErrorAction SilentlyContinue |
+                  Where-Object { $_.Id -in 1000,1001,1026 } | Select-Object -First 2 |
+                  ForEach-Object { Step ("evento " + $_.ProviderName + ": " + (($_.Properties | ForEach-Object { $_.Value }) -join ' | ')) }
+              } catch { Step "sin eventos: $($_.Exception.Message)" }
+              throw "crash tras navegar"
+            }
             if (-not $p.Responding) { throw "ventana NO responde durante la carga" }
             Step "responsiva ✓"
             $allw = [JpW]::Dump($p.Id)
