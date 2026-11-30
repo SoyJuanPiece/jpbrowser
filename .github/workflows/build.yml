@@ -179,7 +179,7 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Smoke test (motor Chromium: YouTube)
+      - name: "Smoke test (motor Chromium: YouTube)"
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
