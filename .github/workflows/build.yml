@@ -207,9 +207,10 @@ jobs:
           [JpW]::GetClientRect($h, [ref]$rc) | Out-Null
           $pt = New-Object JpW+P; $pt.X = 0; $pt.Y = 0
           [JpW]::ClientToScreen($h, [ref]$pt) | Out-Null
-          $bmp = New-Object System.Drawing.Bitmap $rc.Right, $rc.Bottom
+          $cw = $rc.Rr; $chh = $rc.B
+          $bmp = New-Object System.Drawing.Bitmap $cw, $chh
           $g = [System.Drawing.Graphics]::FromImage($bmp)
-          $g.CopyFromScreen($pt.X, $pt.Y, 0, 0, (New-Object System.Drawing.Size($rc.Right, $rc.Bottom)))
+          $g.CopyFromScreen($pt.X, $pt.Y, 0, 0, (New-Object System.Drawing.Size($cw, $chh)))
           $g.Dispose()
           $out = Join-Path $env:GITHUB_WORKSPACE 'chromium-youtube.png'
           $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
